@@ -64,7 +64,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             database.sensorDao().getAllData().collectLatest { sensorList: List<SensorData> ->
                 if (sensorList.isNotEmpty()) {
-                    // 1. Önce grafiği tamamen temizleyip baştan dolduralım (Açılış verileri için)
+                    // 1. Grafik ve Tablo önbelleğini temizle
                     entries.clear()
                     dataCount = 0f
 
@@ -74,20 +74,25 @@ class MainActivity : AppCompatActivity() {
                         dataCount++
                     }
 
-                    // 3. UI Güncellemesi (Main Thread'de olduğumuzdan emin olalım)
+                    // 3. UI Güncellemeleri
                     runOnUiThread {
-                        refreshChartUI() // Grafiği tazeleyen yardımcı fonksiyon
+                        refreshChartUI() // Grafiği güncelle
 
-                        // 4. Tabloya sadece en son gelen veriyi ekle (Sadece 10 saniyede bir)
-                        val sonVeri = sensorList.last() // ASC çektiğimiz için en yeni veri 'last()' oldu
-                        val currentTime = System.currentTimeMillis()
-                        if (currentTime - lastTableUpdateTime > 10000) {
-                            updateTableWithHistory(sonVeri)
-                            lastTableUpdateTime = currentTime
-                        }
+                        // 4. Tabloyu geçmiş verilerin TAMAMI ile doldur
+                        populateFullTable(sensorList)
                     }
                 }
             }
+        }
+    }
+
+    // Tüm geçmiş verileri ekrana basan yardımcı fonksiyon:
+    private fun populateFullTable(sensorList: List<SensorData>) {
+        // Varsa tablonuzun (TableLayout/RecyclerView) eski görünümünü temizleyin
+        // binding.tableLayout.removeAllViews() // Veya adapter.submitList(sensorList)
+
+        sensorList.forEach { data ->
+            updateTableWithHistory(data) // Geçmişteki tüm kayıtları tabloya tek tek ekler
         }
     }
     private fun refreshChartUI() {

@@ -6,9 +6,7 @@ plugins {
 
 android {
     namespace = "com.example.esp32_ble"
-    compileSdk {
-        version = release(36)
-    }
+    compileSdk = 36 // Syntax düzeltildi
 
     defaultConfig {
         applicationId = "com.example.esp32_ble"
@@ -29,12 +27,15 @@ android {
             )
         }
     }
+
+    // JDK 21 / Android SDK 36 ile tam uyum için Java 17 yapıyoruz
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
+
     kotlinOptions {
-        jvmTarget = "11"
+        jvmTarget = "17"
     }
 }
 
@@ -48,12 +49,12 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
 
+    // Room Database
     val room_version = "2.6.1"
     implementation("androidx.room:room-runtime:$room_version")
     implementation("androidx.room:room-ktx:$room_version")
-    kapt("androidx.room:room-compiler:$room_version") // 'kapt' eklentisinin yukarıda tanımlı olduğundan emin ol
+    kapt("androidx.room:room-compiler:$room_version")
 
+    // MPAndroidChart
     implementation("com.github.PhilJay:MPAndroidChart:v3.1.0")
-    implementation("androidx.room:room-ktx:2.6.1")
-// Sürüm sende farklı olabilir
 }
