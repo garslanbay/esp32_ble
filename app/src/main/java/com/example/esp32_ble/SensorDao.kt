@@ -13,4 +13,8 @@ interface SensorDao {
     // ORDER BY id ASC yaptık: Grafik için veriler 1,2,3... diye gitmeli
     @Query("SELECT * FROM sensor_table ORDER BY id ASC")
     fun getAllData(): Flow<List<SensorData>>
+
+    // Dışa aktarma ve limitli gösterim için BU METOT ŞARTTIR:
+    @Query("SELECT * FROM sensor_table ORDER BY id DESC LIMIT :limit")
+    suspend fun getRecentSensors(limit: Int): List<SensorData>
 }

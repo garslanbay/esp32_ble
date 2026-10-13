@@ -6,9 +6,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.widget.Button
 import android.widget.TableLayout
 import android.widget.TableRow
 import android.widget.TextView
@@ -22,7 +24,9 @@ import com.github.mikephil.charting.data.LineDataSet
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.ArrayList
-
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 class MainActivity : AppCompatActivity() {
 
     private lateinit var database: AppDatabase
@@ -32,6 +36,49 @@ class MainActivity : AppCompatActivity() {
     private var dataCount = 0f
     private val entries = ArrayList<Entry>()
 
+    // Kullanıcıya nereye kaydedeceğini soran dosya oluşturma penceresi
+    private val createCsvFileLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        uri?.let { fileUri ->
+            // Kullanıcı yer seçti ve onayladı, şimdi verileri bu URI'ye yazalım
+            writeCsvDataToUri(fileUri)
+        }
+    }
+
+    private fun writeCsvDataToUri(uri: android.net.Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val allData = database.sensorDao().getRecentSensors(1000)
+
+            if (allData.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Dışa aktarılacak veri bulunamadı!", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+
+            try {
+                contentResolver.openOutputStream(uri)?.use { outputStream ->
+                    val writer = java.io.OutputStreamWriter(outputStream)
+                    writer.append("Tarih/Zaman,Sicaklik (C),Pil (%)\n")
+
+                    allData.forEach { data: SensorData ->
+                        writer.append("${data.timestamp},${data.temperature},${data.battery}\n")
+                    }
+                    writer.flush()
+                }
+
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Excel dosyası başarıyla kaydedildi!", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Kayıt hatası: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -39,11 +86,60 @@ class MainActivity : AppCompatActivity() {
         database = AppDatabase.getDatabase(this)
         lineChart = findViewById(R.id.tempChart)
 
+        val btnSettings = findViewById<Button>(R.id.btnSettings)
+        btnSettings.setOnClickListener {
+            val intent = Intent(this, SettingsActivity::class.java)
+            startActivity(intent)
+        }
+
+        val btnExport = findViewById<Button>(R.id.btnExport)
+        btnExport.setOnClickListener {
+            exportDataToExcel()
+        }
         setupChart()
         observeDatabase()
         checkPermissions()
     }
+    private fun exportDataToExcel() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val allData = database.sensorDao().getRecentSensors(1000)
 
+            if (allData.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Dışa aktarılacak veri bulunamadı!", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+
+            try {
+                // Doğrudan ortak Download klasörünü hedefliyoruz
+                val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                if (!downloadsDir.exists()) {
+                    downloadsDir.mkdirs()
+                }
+
+                val fileName = "SensorData_${System.currentTimeMillis()}.csv"
+                val file = java.io.File(downloadsDir, fileName)
+
+                val writer = java.io.FileWriter(file)
+                writer.append("Tarih/Zaman,Sicaklik (C),Pil (%)\n")
+
+                allData.forEach { data: SensorData ->
+                    writer.append("${data.timestamp},${data.temperature},${data.battery}\n")
+                }
+                writer.flush()
+                writer.close()
+
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Dosya İndirilenler'e kaydedildi:\n${file.name}", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Kayıt hatası: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     private fun setupChart() {
         val yAxis = lineChart.axisLeft // Sol Y eksenini al
         lineChart.apply {
@@ -110,7 +206,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         lineChart.data = LineData(dataSet)
-        lineChart.setVisibleXRangeMaximum(100f)
+        lineChart.setVisibleXRangeMaximum(50f)
         lineChart.moveViewToX(dataCount)
         lineChart.invalidate()
     }
@@ -145,7 +241,7 @@ class MainActivity : AppCompatActivity() {
 
             lineChart.data.notifyDataChanged()
             lineChart.notifyDataSetChanged()
-            lineChart.setVisibleXRangeMaximum(100f)
+            lineChart.setVisibleXRangeMaximum(50f)
             lineChart.moveViewToX(dataCount)
 
 
@@ -155,10 +251,14 @@ class MainActivity : AppCompatActivity() {
     }
     private fun updateTableWithHistory(data: SensorData) {
         val tableLayout = findViewById<TableLayout>(R.id.historyTable) ?: return
+
+        // Ayarlardan kullanıcının seçtiği limiti alıyoruz (Varsayılan: 50)
+        val sharedPrefs = getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
+        val maxLimit = sharedPrefs.getInt("data_limit", 50)
+
         runOnUiThread {
             val newRow = TableRow(this).apply {
                 setPadding(0, 16, 0, 16)
-                // Zebra deseni: Satırları ayırmak için
                 setBackgroundColor(if (tableLayout.childCount % 2 == 0) Color.parseColor("#F5F5F5") else Color.WHITE)
             }
 
@@ -171,8 +271,8 @@ class MainActivity : AppCompatActivity() {
             // Yeni veriyi en üste ekle
             tableLayout.addView(newRow, 0)
 
-            // Tabloyu 15 satırla sınırla
-            if (tableLayout.childCount > 15) {
+            // Tablo satır sayısını seçilen limit değerine göre sınırla
+            while (tableLayout.childCount > maxLimit) {
                 tableLayout.removeViewAt(tableLayout.childCount - 1)
             }
         }
