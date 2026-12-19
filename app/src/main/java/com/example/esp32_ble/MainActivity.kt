@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var database: AppDatabase
     private lateinit var lineChart: LineChart
+    private val ALERT_THRESHOLD = 38.0
     private var dataCount = 0f
     private val entries = ArrayList<Entry>()
     private lateinit var tvLiveTemp: TextView
@@ -78,7 +79,7 @@ class MainActivity : AppCompatActivity() {
         val hexColor = when {
             temp < 36.0 -> "#63B3ED"
             temp < 37.5 -> "#4FD1C5"
-            temp < 38.0 -> "#F6AD55"
+            temp < ALERT_THRESHOLD -> "#F6AD55"
             else -> "#F56565"
         }
         tvLiveTemp.setTextColor(Color.parseColor(hexColor))
