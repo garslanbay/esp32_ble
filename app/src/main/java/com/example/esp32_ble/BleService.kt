@@ -6,18 +6,14 @@ import android.bluetooth.le.*
 import android.content.*
 import android.os.*
 import android.util.Log
+import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.*
-import android.app.Service
-import android.content.Intent
-import android.os.Handler
-import android.os.Looper
-import android.widget.TextView
-import java.lang.ref.WeakReference
 
 class BleService : Service() {
     // nRF Connect'ten doğrulanan gerçek nRF51822 adresi (büyük harf olmalı)
@@ -51,6 +47,7 @@ class BleService : Service() {
     private val scanMutex = Mutex()
     private val seenAddresses = HashSet<String>() // sadece callback thread'inde kullanılır (teşhis logu)
     private var lastLoggedAddress = ""
+
     companion object {
         private var batteryTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -70,6 +67,7 @@ class BleService : Service() {
             batteryTextViewRef?.get()?.text = "pil = $parsedBatteryPct%"
         }
     }
+
     override fun onCreate() {
         super.onCreate()
         Log.d("MY_BLE_TAG", ">>> BleService onCreate() TETİKLENDİ <<<")
@@ -92,7 +90,6 @@ class BleService : Service() {
             } else if (!bluetoothAdapter!!.isEnabled) {
                 Log.w("MY_BLE_TAG", "UYARI: Bluetooth kapalı! Taramalar çalışmayabilir.")
             }
-
         } catch (e: Exception) {
             Log.e("MY_BLE_TAG", "onCreate sırasında HATA oluştu: ${e.message}", e)
         }
@@ -117,7 +114,6 @@ class BleService : Service() {
 
         startBleScan()
         startWatchdog()
-        //onDestroyregisterScreenReceiver()
 
         return START_STICKY
     }
@@ -230,14 +226,14 @@ class BleService : Service() {
                     lastSaveTime = currentTime
                     last_temp = temp
 
-                    val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                    val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
                     serviceScope.launch {
                         try {
                             database.sensorDao().insert(
                                 SensorData(temperature = temp, battery = parsedBatteryPct, timestamp = timeStr)
                             )
-                            Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, saat=$timeStr")
+                            Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, tarihSaat=$timeStr")
                         } catch (e: Exception) {
                             Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
                         }
@@ -258,7 +254,6 @@ class BleService : Service() {
             }
         }
 
-        // Yalnızca hedef MAC filtresi (gerekirse 0x0059 filtresini de ekleyebilirsin)
         val scanFilters: List<ScanFilter>? = if (filterEnabled) {
             listOf(buildMacFilter())
         } else {
@@ -289,8 +284,6 @@ class BleService : Service() {
         }
     }
 
-    // CD:68:... adresi "random static" tipinde. Android 14+ bu tipi filtrede belirtmeyi destekliyor;
-    // tip belirtilmezse bazı telefonlar rastgele adresleri eşleştirmez.
     private fun buildMacFilter(): ScanFilter {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ScanFilter.Builder()
@@ -302,7 +295,6 @@ class BleService : Service() {
                 .build()
         }
     }
-
 
     private suspend fun restartBleScan() {
         scanMutex.withLock {
@@ -319,7 +311,7 @@ class BleService : Service() {
             startBleScan()
         }
     }
-    // Ekran açılıp kapanınca taramayı yeniden kurar (üretici arayüzleri taramayı sessizce durdurabiliyor)
+
     private fun registerScreenReceiver() {
         if (screenReceiver != null) return
         val receiver = object : BroadcastReceiver() {
@@ -349,7 +341,6 @@ class BleService : Service() {
         Log.d("MY_BLE_TAG", "Ekran açık/kapalı alıcısı kaydedildi")
     }
 
-    // Ekran kapalıyken de log yazar; tarama paket getirmiyorsa müdahale eder
     private fun startWatchdog() {
         if (watchdogJob?.isActive == true) return
         watchdogJob = serviceScope.launch {
@@ -365,7 +356,6 @@ class BleService : Service() {
                 if (!isScanning) {
                     startBleScan()
                 } else if (filterEnabled && !gotPacketWithFilter && (now - scanStartTime) > FILTER_FALLBACK_MS) {
-                    // MAC filtresiyle HİÇ paket gelmedi: adres yanlış olabilir. Okuma kopmasın diye filtresiz moda dön.
                     Log.w(
                         "MY_BLE_TAG",
                         "Filtreyle (0x0059 / MAC) hiç paket gelmedi, filtresiz moda geçiliyor. Logcat'teki 'TARAMA:' satırlarından cihazı bul."
@@ -429,13 +419,7 @@ class BleService : Service() {
         }
         isScanning = false
         scanCallbackObj = null
-        /*
-        try {
-            screenReceiver?.let { unregisterReceiver(it) }
-        } catch (e: Exception) {
-            Log.e("MY_BLE_TAG", "unregisterReceiver HATA: ${e.message}")
-        }*/
-                screenReceiver = null
+        screenReceiver = null
         serviceScope.cancel()
         if (wakeLock?.isHeld == true) wakeLock?.release()
         Log.d("MY_BLE_TAG", ">>> BleService onDestroy() <<<")
