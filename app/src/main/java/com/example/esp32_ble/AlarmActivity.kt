@@ -38,7 +38,7 @@ class AlarmActivity : AppCompatActivity() {
 
         btnDismiss.setOnClickListener {
             val stopIntent = Intent(this, BleService::class.java).apply {
-                action = BleService.ACTION_STOP_ALARM
+                action = "com.example.esp32_ble.ACTION_STOP_ALARM"
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(stopIntent)
