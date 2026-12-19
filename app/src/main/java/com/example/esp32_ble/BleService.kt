@@ -50,7 +50,7 @@ class BleService : Service() {
     private val WATCHDOG_INTERVAL = 30_000L
     private val FILTER_FALLBACK_MS = 45_000L
     private val NO_PACKET_RESTART_MS = 60_000L
-    private val ALARM_THRESHOLD = 38.0
+    private val ALARM_THRESHOLD = 25.0
 
     var last_temp = 0.0
     private lateinit var database: AppDatabase
