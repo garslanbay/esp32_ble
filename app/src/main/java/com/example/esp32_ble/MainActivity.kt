@@ -35,7 +35,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLiveTemp: TextView
     private lateinit var tvLiveMeta: TextView
     private lateinit var tvLiveBattery: TextView
-    private lateinit var tvLiveBatteryMv: TextView
     private lateinit var batteryTextView: TextView
 
     private val createCsvFileLauncher = registerForActivityResult(
@@ -87,13 +86,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateBatteryUi(pct: Int?) {
         if (pct == null || pct < 0) {
-            tvLiveBattery.text = "Pil: --%"
+            tvLiveBattery.text = "Pil: --% (-- mV)"
             tvLiveBattery.setTextColor(Color.parseColor("#CBD5E0"))
             return
         }
 
         val clampedPct = pct.coerceIn(0, 100)
-        tvLiveBattery.text = "Pil: %$clampedPct"
+        tvLiveBattery.text = "Pil: %$clampedPct (-- mV)"
 
         val colorHex = when {
             clampedPct <= 15 -> "#F56565"
@@ -186,7 +185,6 @@ class MainActivity : AppCompatActivity() {
         tvLiveTemp = findViewById(R.id.tvLiveTemp)
         tvLiveMeta = findViewById(R.id.tvLiveMeta)
         tvLiveBattery = findViewById(R.id.tvLiveBattery)
-        tvLiveBatteryMv = findViewById(R.id.tvLiveBatteryMv)
         batteryTextView = tvLiveBattery
 
         val btnExport = findViewById<Button>(R.id.btnExport)
@@ -275,7 +273,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         val latest = sensorList.last()
                         tvLiveTemp.text = String.format("%.2f °C", latest.temperature)
-                        tvLiveMeta.text = "Saat: ${latest.timestamp}  \vert{}  RSSI:${latest.battery} dBm"
+                        tvLiveMeta.text = "Saat: ${latest.timestamp}  |  RSSI: ${latest.battery} dBm"
                         updateTempColor(latest.temperature)
                         refreshChartUI()
                         populateFullTable(sensorList)
@@ -342,4 +340,49 @@ class MainActivity : AppCompatActivity() {
             this.layoutParams = params
             this.gravity = Gravity.CENTER
             this.setTextColor(Color.BLACK)
-            
+            this.textSize = 14f
+            if (isBold) setTypeface(null, Typeface.BOLD)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        BleService.attachBatteryTextView(tvLiveBattery)
+    }
+
+    override fun onStop() {
+        BleService.detachBatteryTextView()
+        super.onStop()
+    }
+
+    private fun checkPermissions() {
+        val permissions = mutableListOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        val missing = permissions.filter {
+            ActivityCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1)
+        } else {
+            startBleService()
+        }
+    }
+
+    private fun startBleService() {
+        val intent = Intent(this, BleService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+}
