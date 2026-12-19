@@ -77,6 +77,7 @@ class BleService : Service() {
 
     companion object {
         const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
+        const val EXTRA_ALARM_TEMP = "com.example.esp32_ble.EXTRA_ALARM_TEMP"
 
         private var batteryTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -92,6 +93,17 @@ class BleService : Service() {
         fun detachBatteryTextView() {
             batteryTextViewRef?.clear()
             batteryTextViewRef = null
+        }
+
+        fun stopAlarmFromActivity(context: Context) {
+            val intent = Intent(context, BleService::class.java).apply {
+                action = ACTION_STOP_ALARM
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
 
         private fun renderBatteryText() {
@@ -162,6 +174,20 @@ class BleService : Service() {
         if (alarmActive) return
         alarmActive = true
         Log.w("MY_BLE_TAG", "SICAKLIK ALARMI: $temp °C")
+
+        try {
+            val alarmIntent = Intent(this, AlarmActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                putExtra(EXTRA_ALARM_TEMP, temp)
+            }
+            startActivity(alarmIntent)
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "AlarmActivity açılamadı: ${e.message}", e)
+        }
 
         try {
             val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
