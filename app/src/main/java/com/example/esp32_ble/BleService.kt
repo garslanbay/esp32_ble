@@ -14,7 +14,9 @@ import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -49,8 +51,9 @@ class BleService : Service() {
     private val FILTER_FALLBACK_MS = 45_000L
     private val NO_PACKET_RESTART_MS = 60_000L
 
-    private val ALERT_THRESHOLD = 30.0
+    private val ALERT_THRESHOLD = 38.0
     private var lastAlertTime: Long = 0
+    private var alertRingtone: Ringtone? = null
     var last_temp = 0.0
     private lateinit var database: AppDatabase
     private var bluetoothAdapter: BluetoothAdapter? = null
@@ -242,7 +245,7 @@ class BleService : Service() {
                         }
                     }
 
-                    if (temp >= ALERT_THRESHOLD) {
+                    if (temp > ALERT_THRESHOLD) {
                         triggerAlert(temp)
                     }
                 }
@@ -316,7 +319,7 @@ class BleService : Service() {
                 val sincePacketSec = (now - lastPacketTime) / 1000
                 Log.d(
                     "MY_BLE_TAG",
-                    "HEARTBEAT: servis canlı, tarama=$isScanning, MAC filtresi=$filterEnabled, son paket$sincePacketSec sn önce"
+                    "HEARTBEAT: servis canlı, tarama=$isScanning, MAC filtresi=$filterEnabled, son paket $sincePacketSec sn önce"
                 )
 
                 if (!isScanning) {
@@ -361,16 +364,70 @@ class BleService : Service() {
 
     private fun triggerAlert(temp: Double) {
         val currentTime = System.currentTimeMillis()
-        if (currentTime - lastAlertTime > 10000) {
-            lastAlertTime = currentTime
-            val vibrator = getSystemService(Vibrator::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(500)
-            }
+        if (currentTime - lastAlertTime < 15_000L) return
+        lastAlertTime = currentTime
+
+        val vibrator = getSystemService(Vibrator::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator?.vibrate(VibrationEffect.createOneShot(800, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator?.vibrate(800)
         }
+
+        try {
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            alertRingtone?.stop()
+            alertRingtone = RingtoneManager.getRingtone(applicationContext, alarmUri)?.apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                }
+                play()
+            }
+            mainHandler.postDelayed({ alertRingtone?.stop() }, 4_000L)
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "Alarm sesi çalınamadı: ${e.message}", e)
+        }
+
+        showHighTempNotification(temp)
+    }
+
+    private fun showHighTempNotification(temp: Double) {
+        val channelId = "ble_temp_alarm_channel"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Yüksek Sıcaklık Alarmı",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Sıcaklık 38°C üzerine çıktığında uyarır"
+                enableVibration(true)
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        val intent = Intent(this, MainActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            this, 101, intent, PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setContentTitle("YÜKSEK SICAKLIK ALARMI!")
+            .setContentText(String.format(Locale.getDefault(), "Sıcaklık %.2f °C (Eşik: 38.0 °C)", temp))
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+
+        manager.notify(2, notification)
     }
 
     override fun onDestroy() {
@@ -382,6 +439,11 @@ class BleService : Service() {
         isScanning = false
         scanCallbackObj = null
         screenReceiver = null
+        try {
+            alertRingtone?.stop()
+        } catch (_: Exception) {
+        }
+        alertRingtone = null
         serviceScope.cancel()
         if (wakeLock?.isHeld == true) wakeLock?.release()
         Log.d("MY_BLE_TAG", ">>> BleService onDestroy() <<<")
