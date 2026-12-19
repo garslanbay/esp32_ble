@@ -30,7 +30,6 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var database: AppDatabase
     private lateinit var lineChart: LineChart
-    private val ALERT_THRESHOLD = 38.0
     private var dataCount = 0f
     private val entries = ArrayList<Entry>()
     private lateinit var tvLiveTemp: TextView
@@ -343,51 +342,4 @@ class MainActivity : AppCompatActivity() {
             this.layoutParams = params
             this.gravity = Gravity.CENTER
             this.setTextColor(Color.BLACK)
-            this.textSize = 14f
-            if (isBold) setTypeface(null, Typeface.BOLD)
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        BleService.attachBatteryTextView(tvLiveBattery)
-        BleService.attachBatteryMvTextView(tvLiveBatteryMv)
-    }
-
-    override fun onStop() {
-        BleService.detachBatteryTextView()
-        BleService.detachBatteryMvTextView()
-        super.onStop()
-    }
-
-    private fun checkPermissions() {
-        val permissions = mutableListOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        )
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
-        val missing = permissions.filter {
-            ActivityCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-
-        if (missing.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1)
-        } else {
-            startBleService()
-        }
-    }
-
-    private fun startBleService() {
-        val intent = Intent(this, BleService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-    }
-}
+            
