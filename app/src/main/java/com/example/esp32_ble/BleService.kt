@@ -52,7 +52,7 @@ class BleService : Service() {
     private val FILTER_FALLBACK_MS = 45_000L
     private val NO_PACKET_RESTART_MS = 60_000L
 
-    private val ALERT_THRESHOLD = 38.0
+    private val ALERT_THRESHOLD = 25.0
     private var alarmMediaPlayer: MediaPlayer? = null
     private var alarmVibrator: Vibrator? = null
     @Volatile private var isAlarmActive = false
