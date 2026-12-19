@@ -50,7 +50,7 @@ class BleService : Service() {
     private val WATCHDOG_INTERVAL = 30_000L
     private val FILTER_FALLBACK_MS = 45_000L
     private val NO_PACKET_RESTART_MS = 60_000L
-    private val ALARM_THRESHOLD = 25.0
+    private val ALARM_THRESHOLD = 38.0
 
     var last_temp = 0.0
     private lateinit var database: AppDatabase
@@ -61,6 +61,7 @@ class BleService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var ringtone: Ringtone? = null
     @Volatile private var alarmActive = false
+    @Volatile private var alarmMutedForCurrentHighTemp = false
 
     private var scanCallbackObj: ScanCallback? = null
     @Volatile private var isScanning = false
@@ -77,6 +78,7 @@ class BleService : Service() {
 
     companion object {
         const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
+        const val EXTRA_ALARM_TEMP = "com.example.esp32_ble.EXTRA_ALARM_TEMP"
 
         private var batteryTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -92,6 +94,17 @@ class BleService : Service() {
         fun detachBatteryTextView() {
             batteryTextViewRef?.clear()
             batteryTextViewRef = null
+        }
+
+        fun stopAlarmFromActivity(context: Context) {
+            val intent = Intent(context, BleService::class.java).apply {
+                action = ACTION_STOP_ALARM
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
 
         private fun renderBatteryText() {
@@ -135,6 +148,7 @@ class BleService : Service() {
 
         if (intent?.action == ACTION_STOP_ALARM) {
             stopAlarm()
+            updateNotification()
             return START_STICKY
         }
 
@@ -159,9 +173,20 @@ class BleService : Service() {
     }
 
     private fun triggerAlarm(temp: Double) {
-        if (alarmActive) return
+        if (alarmActive || alarmMutedForCurrentHighTemp) return
         alarmActive = true
+        updateNotification()
         Log.w("MY_BLE_TAG", "SICAKLIK ALARMI: $temp °C")
+
+        try {
+            val alarmIntent = Intent(this, AlarmActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(EXTRA_ALARM_TEMP, temp)
+            }
+            startActivity(alarmIntent)
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "AlarmActivity açılamadı: ${e.message}", e)
+        }
 
         try {
             val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -197,11 +222,25 @@ class BleService : Service() {
 
     private fun stopAlarm() {
         alarmActive = false
+        alarmMutedForCurrentHighTemp = true
         try {
             ringtone?.stop()
         } catch (_: Exception) {
         }
         ringtone = null
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.cancel()
+            } else {
+                @Suppress("DEPRECATION")
+                val vib = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                @Suppress("DEPRECATION")
+                vib.cancel()
+            }
+        } catch (_: Exception) {
+        }
         Log.i("MY_BLE_TAG", "Alarm durduruldu.")
     }
 
@@ -302,6 +341,8 @@ class BleService : Service() {
                     last_temp = temp
                     if (temp >= ALARM_THRESHOLD) {
                         triggerAlarm(temp)
+                    } else {
+                        alarmMutedForCurrentHighTemp = false
                     }
 
                     val currentTime = System.currentTimeMillis()
@@ -406,6 +447,11 @@ class BleService : Service() {
         }
     }
 
+    private fun updateNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(1, createNotification())
+    }
+
     private fun createNotification(): Notification {
         val channelId = "ble_service_channel"
         val channelName = "Bluetooth Takip Servisi"
@@ -425,13 +471,25 @@ class BleService : Service() {
             this, 0, intent, PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Sıcaklık Takibi Aktif")
-            .setContentText("Cihazdan veri bekleniyor...")
+        val stopIntent = Intent(this, BleService::class.java).apply {
+            action = ACTION_STOP_ALARM
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this, 100, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val builder = NotificationCompat.Builder(this, channelId)
+            .setContentTitle(if (alarmActive) "SICAKLIK ALARMI!" else "Sıcaklık Takibi Aktif")
+            .setContentText(if (alarmActive) "Yüksek sıcaklık algılandı: $last_temp °C" else "Cihazdan veri bekleniyor...")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
-            .build()
+
+        if (alarmActive) {
+            builder.addAction(android.R.drawable.ic_lock_silent_mode, "Alarmı Sustur", stopPendingIntent)
+        }
+
+        return builder.build()
     }
 
     override fun onDestroy() {
