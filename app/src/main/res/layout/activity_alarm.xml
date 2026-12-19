@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#7F1D1D"
+    android:background="#1A0505"
     android:gravity="center"
     android:orientation="vertical"
     android:padding="24dp">
@@ -11,9 +11,9 @@
         android:id="@+id/tvAlarmTitle"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="SICAKLIK ALARMI!"
-        android:textColor="#FFFFFF"
-        android:textSize="32sp"
+        android:text="YÜKSEK SICAKLIK ALARMI"
+        android:textColor="#FF5252"
+        android:textSize="26sp"
         android:textStyle="bold" />
 
     <TextView
@@ -21,21 +21,19 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:text="--.- °C"
-        android:textColor="#FECACA"
-        android:textSize="56sp"
+        android:text="38.50 °C"
+        android:textColor="#FFFFFF"
+        android:textSize="54sp"
         android:textStyle="bold" />
 
     <Button
         android:id="@+id/btnDismissAlarm"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="36dp"
-        android:backgroundTint="#FFFFFF"
-        android:padding="16dp"
-        android:text="ALARMI SUSTUR"
-        android:textColor="#7F1D1D"
+        android:layout_height="64dp"
+        android:layout_marginTop="40dp"
+        android:backgroundTint="#D32F2F"
+        android:text="ALARMI KAPAT"
+        android:textColor="#FFFFFF"
         android:textSize="18sp"
         android:textStyle="bold" />
-
 </LinearLayout>
