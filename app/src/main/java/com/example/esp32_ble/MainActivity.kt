@@ -284,6 +284,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun populateFullTable(sensorList: List<SensorData>) {
+        val tableLayout = findViewById<TableLayout>(R.id.historyTable) ?: return
+        runOnUiThread {
+            tableLayout.removeAllViews()
+        }
         sensorList.forEach { data ->
             updateTableWithHistory(data)
         }
