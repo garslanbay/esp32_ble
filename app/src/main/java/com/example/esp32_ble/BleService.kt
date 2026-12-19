@@ -68,11 +68,14 @@ class BleService : Service() {
 
     companion object {
         private var batteryTextViewRef: WeakReference<TextView>? = null
-        private var batteryMvTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
+
+        private var lastBatteryPct: Int? = null
+        private var lastBatteryMv: Int? = null
 
         fun attachBatteryTextView(textView: TextView) {
             batteryTextViewRef = WeakReference(textView)
+            renderBatteryText()
         }
 
         fun detachBatteryTextView() {
@@ -80,25 +83,12 @@ class BleService : Service() {
             batteryTextViewRef = null
         }
 
-        fun attachBatteryMvTextView(textView: TextView) {
-            batteryMvTextViewRef = WeakReference(textView)
-        }
-
-        fun detachBatteryMvTextView() {
-            batteryMvTextViewRef?.clear()
-            batteryMvTextViewRef = null
-        }
-    }
-
-    private fun showBatteryInTextView(parsedBatteryPct: Int) {
-        mainHandler.post {
-            batteryTextViewRef?.get()?.text = "Pil: %$parsedBatteryPct"
-        }
-    }
-
-    private fun showBatteryMvInTextView(parsedBatteryMv: Int) {
-        mainHandler.post {
-            batteryMvTextViewRef?.get()?.text = "Pil: $parsedBatteryMv mV"
+        private fun renderBatteryText() {
+            val pctText = lastBatteryPct?.let { "%$it" } ?: "--%"
+            val mvText = lastBatteryMv?.let { "$it mV" } ?: "-- mV"
+            mainHandler.post {
+                batteryTextViewRef?.get()?.text = "Pil: $pctText ($mvText)"
+            }
         }
     }
 
@@ -226,7 +216,8 @@ class BleService : Service() {
 
                     if (manufacturerData.size >= 3) {
                         parsedBatteryPct = (manufacturerData[2].toInt() and 0xFF).coerceIn(0, 100)
-                        showBatteryInTextView(parsedBatteryPct)
+                        lastBatteryPct = parsedBatteryPct
+                        renderBatteryText()
                     }
 
                     if (manufacturerData.size >= 5) {
@@ -234,7 +225,10 @@ class BleService : Service() {
                         val mvMsb = manufacturerData[4].toInt() and 0xFF
                         val mvRaw = ((mvMsb shl 8) or mvLsb) and 0xFFFF
                         parsedBatteryMv = if (mvRaw in 1500..4500) mvRaw else null
-                        parsedBatteryMv?.let { showBatteryMvInTextView(it) }
+                        parsedBatteryMv?.let {
+                            lastBatteryMv = it
+                            renderBatteryText()
+                        }
                     }
                 } else if (bytes.size >= 27) {
                     val rawMSB = bytes[25].toInt() and 0xFF
