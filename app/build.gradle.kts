@@ -1,12 +1,12 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
-    id("kotlin-kapt")
+    alias(libs.plugins.ksp) // kotlin-kapt yerine KSP
 }
 
 android {
     namespace = "com.example.esp32_ble"
-    compileSdk = 36 // Syntax düzeltildi
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.example.esp32_ble"
@@ -28,7 +28,6 @@ android {
         }
     }
 
-    // JDK 21 / Android SDK 36 ile tam uyum için Java 17 yapıyoruz
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -49,11 +48,11 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
 
-    // Room Database
-    val room_version = "2.6.1"
+    // Room Database (KSP ile)
+    val room_version = "2.8.5"
     implementation("androidx.room:room-runtime:$room_version")
     implementation("androidx.room:room-ktx:$room_version")
-    kapt("androidx.room:room-compiler:$room_version")
+    ksp("androidx.room:room-compiler:$room_version")
 
     // MPAndroidChart
     implementation("com.github.PhilJay:MPAndroidChart:v3.1.0")

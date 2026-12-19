@@ -12,10 +12,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.*
+import android.app.Service
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.widget.TextView
+import java.lang.ref.WeakReference
 
 class BleService : Service() {
     // nRF Connect'ten doğrulanan gerçek nRF51822 adresi (büyük harf olmalı)
-    private val targetDeviceAddress = "CD:68:9D:8F:3E:5B"
+    private val targetDeviceAddress = "E6:7C:75:5F:5D:C1"
     private val USE_MAC_FILTER = true      // ekran kapalıyken tarama için filtre şart
     private val KEEP_CPU_AWAKE = true      // servis boyunca CPU'yu uyutma (pil tüketir)
     private val WATCHDOG_INTERVAL = 30_000L
@@ -28,7 +34,7 @@ class BleService : Service() {
     private lateinit var database: AppDatabase
     private var bluetoothAdapter: BluetoothAdapter? = null
     private var lastSaveTime = 0L
-    private val SAVE_INTERVAL = 10000L // 10 saniye
+    private val SAVE_INTERVAL = 60000L // 60 saniye
 
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -45,7 +51,25 @@ class BleService : Service() {
     private val scanMutex = Mutex()
     private val seenAddresses = HashSet<String>() // sadece callback thread'inde kullanılır (teşhis logu)
     private var lastLoggedAddress = ""
+    companion object {
+        private var batteryTextViewRef: WeakReference<TextView>? = null
+        private val mainHandler = Handler(Looper.getMainLooper())
 
+        fun attachBatteryTextView(textView: TextView) {
+            batteryTextViewRef = WeakReference(textView)
+        }
+
+        fun detachBatteryTextView() {
+            batteryTextViewRef?.clear()
+            batteryTextViewRef = null
+        }
+    }
+
+    private fun showBatteryInTextView(parsedBatteryPct: Int) {
+        mainHandler.post {
+            batteryTextViewRef?.get()?.text = "pil = $parsedBatteryPct%"
+        }
+    }
     override fun onCreate() {
         super.onCreate()
         Log.d("MY_BLE_TAG", ">>> BleService onCreate() TETİKLENDİ <<<")
@@ -104,13 +128,17 @@ class BleService : Service() {
             return
         }
 
+        if (bluetoothAdapter?.isEnabled != true) {
+            Log.w("MY_BLE_TAG", "Bluetooth kapalı veya hazır değil")
+            return
+        }
+
         val scanner = bluetoothAdapter?.bluetoothLeScanner
         if (scanner == null) {
             Log.e("MY_BLE_TAG", "BluetoothLeScanner alınamadı!")
             return
         }
 
-        // 1. ÖNCE scanCallback NESNESİNİ TANIMLIYORUZ (ESKİ KOD, MANTIK DEĞİŞMEDİ)
         val scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val deviceName = result.scanRecord?.deviceName ?: try {
@@ -119,11 +147,9 @@ class BleService : Service() {
                     null
                 } ?: ""
 
-                // Cihazın paket imzası: Nordic üretici verisi (0x0059), en az 20 bayt
                 val msd = result.scanRecord?.getManufacturerSpecificData(0x0059)
                 val hasNordicBeaconData = (msd?.size ?: 0) >= 20
 
-                // TEŞHİS: filtresiz modda etraftaki cihazları bir kez logla (gerçek MAC'i bulmak için)
                 if (!filterEnabled && seenAddresses.size < 60 && seenAddresses.add(result.device.address)) {
                     Log.d(
                         "MY_BLE_TAG",
@@ -131,7 +157,6 @@ class BleService : Service() {
                     )
                 }
 
-                // Filtreleme kontrolü: paket imzası, isim veya MAC'ten biri uyuyorsa kabul
                 if (!hasNordicBeaconData &&
                     !deviceName.contains("Nordic_HTS") &&
                     result.device.address != targetDeviceAddress
@@ -147,7 +172,6 @@ class BleService : Service() {
                     )
                 }
 
-                // Cihazdan paket geliyor (watchdog için)
                 lastPacketTime = System.currentTimeMillis()
                 if (filterEnabled) gotPacketWithFilter = true
 
@@ -159,85 +183,108 @@ class BleService : Service() {
 
                 Log.d("MY_BLE_TAG", "Cihaz Bulundu: $deviceName [${result.device.address}]")
 
-                // Manufacturer Specific Data (Company ID: 0x0059 - Nordic)
-                val manufacturerData = scanRecord.getManufacturerSpecificData(0x0059)
-                var parsedTemp: Double? = null
+                val allMsd = result.scanRecord?.manufacturerSpecificData
+                if (allMsd != null && allMsd.size() > 0) {
+                    for (i in 0 until allMsd.size()) {
+                        val companyId = allMsd.keyAt(i)
+                        val msdBytes = allMsd.valueAt(i)
+                        val hexStr = msdBytes.joinToString(" ") { b -> "%02X".format(b.toInt() and 0xFF) }
+                        Log.d("MY_BLE_TAG", "MSD ID=0x${"%04X".format(companyId)} len=${msdBytes.size} hex=[$hexStr]")
+                    }
+                } else {
+                    val rawHex = result.scanRecord?.bytes?.joinToString(" ") { b -> "%02X".format(b.toInt() and 0xFF) } ?: "null"
+                    Log.d("MY_BLE_TAG", "MSD YOK | RAW=[$rawHex]")
+                }
 
-                if (manufacturerData != null && manufacturerData.size >= 20) {
-                    val rawMSB = manufacturerData[18].toInt() and 0xFF
-                    val rawLSB = manufacturerData[19].toInt() and 0xFF
-                    val rawSigned = ((rawMSB shl 8) or rawLSB).toShort()
-                    parsedTemp = rawSigned / 100.0
+                val manufacturerData: ByteArray? = scanRecord.getManufacturerSpecificData(0x0059)
+                    ?: scanRecord.getManufacturerSpecificData(0xFFFF)
+
+                var parsedTemp: Double? = null
+                var parsedBatteryPct: Int? = null
+                var parsedBatteryMv: Int? = null
+
+                if (manufacturerData != null && manufacturerData.size >= 2) {
+                    val rawLSB = manufacturerData[0].toInt() and 0xFF
+                    val rawMSB = manufacturerData[1].toInt() and 0xFF
+                    val rawSigned: Short = (((rawMSB shl 8) or rawLSB)).toShort()
+                    parsedTemp = rawSigned.toDouble() / 100.0
+
+                    if (manufacturerData.size >= 3) {
+                        parsedBatteryPct = (manufacturerData[2].toInt() and 0xFF).coerceIn(0, 100)
+                        showBatteryInTextView(parsedBatteryPct)
+                    }
+                    if (manufacturerData.size >= 5) {
+                        val mvLsb = manufacturerData[3].toInt() and 0xFF
+                        val mvMsb = manufacturerData[4].toInt() and 0xFF
+                        parsedBatteryMv = ((mvMsb shl 8) or mvLsb) and 0xFFFF
+                    }
                 } else if (bytes.size >= 27) {
                     val rawMSB = bytes[25].toInt() and 0xFF
                     val rawLSB = bytes[26].toInt() and 0xFF
-                    val rawSigned = ((rawMSB shl 8) or rawLSB).toShort()
-                    parsedTemp = rawSigned / 100.0
+                    val rawSigned: Short = (((rawMSB shl 8) or rawLSB)).toShort()
+                    parsedTemp = rawSigned.toDouble() / 100.0
                 }
 
-                parsedTemp?.let { temp ->
-                    if (temp in -40.0..85.0) {
-                        lastSaveTime = currentTime
-                        last_temp = temp
+                val temp: Double? = parsedTemp
+                if (temp != null && temp >= -40.0 && temp <= 85.0) {
+                    lastSaveTime = currentTime
+                    last_temp = temp
 
-                        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                    val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
-                        serviceScope.launch {
-                            try {
-                                // battery alanı şimdilik eski haliyle (RSSI)
-                                database.sensorDao().insert(
-                                    SensorData(temperature = temp, battery = result.rssi, timestamp = timeStr)
-                                )
-                                Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, saat=$timeStr")
-                            } catch (e: Exception) {
-                                Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
-                            }
+                    serviceScope.launch {
+                        try {
+                            database.sensorDao().insert(
+                                SensorData(temperature = temp, battery = parsedBatteryPct, timestamp = timeStr)
+                            )
+                            Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, saat=$timeStr")
+                        } catch (e: Exception) {
+                            Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
                         }
+                    }
 
-                        Log.i("MY_BLE_TAG", ">>> BAŞARILI OKUMA: $temp °C (RSSI: ${result.rssi})")
+                    Log.i("MY_BLE_TAG", ">>> BAŞARILI OKUMA: $temp °C (RSSI: ${result.rssi})")
 
-                        if (temp >= ALERT_THRESHOLD) {
-                            triggerAlert(temp)
-                        }
+                    if (temp >= ALERT_THRESHOLD) {
+                        triggerAlert(temp)
                     }
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
                 isScanning = false
+                scanCallbackObj = null
                 Log.e("MY_BLE_TAG", "Scan Hatası Kodu: $errorCode")
             }
         }
 
-        // 2. FİLTRE: ekran kapalıyken çalışması için MAC filtresi (açıksa)
+        // Yalnızca hedef MAC filtresi (gerekirse 0x0059 filtresini de ekleyebilirsin)
         val scanFilters: List<ScanFilter>? = if (filterEnabled) {
-            listOf(
-                ScanFilter.Builder()
-                    .setManufacturerData(0x0059, byteArrayOf()) // MAC'ten bağımsız: cihazın paket imzası
-                    .build(),
-                buildMacFilter()
-            )
+            listOf(buildMacFilter())
         } else {
             null
         }
 
-        // 3. TARAMA AYARI
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
             .build()
 
-        // 4. TARAMAYI BAŞLAT
         try {
             scanner.startScan(scanFilters, settings, scanCallback)
             scanCallbackObj = scanCallback
             isScanning = true
-            scanStartTime = System.currentTimeMillis()
-            lastPacketTime = scanStartTime
-            Log.d("MY_BLE_TAG", "BLE taraması BAŞLATILDI (Low Power, MAC filtresi: $filterEnabled)")
+            val now = System.currentTimeMillis()
+            scanStartTime = now
+            lastPacketTime = now
+            Log.d("MY_BLE_TAG", "BLE taraması BAŞLATILDI (Balanced, MAC filtresi: $filterEnabled)")
         } catch (e: SecurityException) {
+            isScanning = false
+            scanCallbackObj = null
             Log.e("MY_BLE_TAG", "İzin Eksik: ${e.message}")
         } catch (e: Exception) {
+            isScanning = false
+            scanCallbackObj = null
             Log.e("MY_BLE_TAG", "startScan HATA: ${e.message}", e)
         }
     }
@@ -256,6 +303,7 @@ class BleService : Service() {
         }
     }
 
+
     private suspend fun restartBleScan() {
         scanMutex.withLock {
             Log.w("MY_BLE_TAG", "Tarama yeniden başlatılıyor")
@@ -263,14 +311,14 @@ class BleService : Service() {
                 scanCallbackObj?.let { bluetoothAdapter?.bluetoothLeScanner?.stopScan(it) }
             } catch (e: Exception) {
                 Log.e("MY_BLE_TAG", "stopScan HATA: ${e.message}")
+            } finally {
+                scanCallbackObj = null
+                isScanning = false
             }
-            scanCallbackObj = null
-            isScanning = false
-            delay(500) // durdurma ile başlatma arasında kısa bekleme
+            delay(500)
             startBleScan()
         }
     }
-
     // Ekran açılıp kapanınca taramayı yeniden kurar (üretici arayüzleri taramayı sessizce durdurabiliyor)
     private fun registerScreenReceiver() {
         if (screenReceiver != null) return

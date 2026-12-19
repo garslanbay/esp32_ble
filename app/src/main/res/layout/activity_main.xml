@@ -17,21 +17,67 @@
         android:textStyle="bold"
         android:layout_marginBottom="8dp"/>
 
+    <!-- Büyük Anlık Sıcaklık Göstergesi -->
+    <LinearLayout
+        android:layout_width="387dp"
+        android:layout_height="328dp"
+        android:layout_marginBottom="14dp"
+        android:background="#1E242B"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="28dp"
+        android:paddingBottom="28dp">
+
+        <TextView
+            android:id="@+id/tvLiveTemp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="--.- °C"
+            android:textColor="#4FD1C5"
+            android:textSize="72sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvLiveMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Saat: --:--:--  |  RSSI: -- dBm"
+            android:textColor="#CBD5E0"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tvLiveBattery"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="#2D3748"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="6dp"
+            android:text="Pil: --% (-- mV)"
+            android:textColor="#E2E8F0"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Aşağı Kaydırılmış Küçük Grafik -->
     <com.github.mikephil.charting.charts.LineChart
         android:id="@+id/tempChart"
         android:layout_width="match_parent"
-        android:layout_height="250dp"
+        android:layout_height="97dp"
         android:background="#FAFAFA"
         android:elevation="2dp"
-        android:keepScreenOn="true"/>
+        android:keepScreenOn="true" />
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:layout_marginTop="16dp"
-        android:layout_marginBottom="8dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginBottom="6dp"
         android:background="#CCCCCC" />
 
+    <!-- Tablo Başlığı -->
     <TableLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -39,13 +85,14 @@
 
         <TableRow
             android:background="#E0E0E0"
-            android:padding="10dp">
+            android:padding="8dp">
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:gravity="center"
                 android:text="Zaman"
+                android:textSize="13sp"
                 android:textStyle="bold" />
             <TextView
                 android:layout_width="0dp"
@@ -53,6 +100,7 @@
                 android:layout_weight="1"
                 android:gravity="center"
                 android:text="Sıcaklık"
+                android:textSize="13sp"
                 android:textStyle="bold" />
             <TextView
                 android:layout_width="0dp"
@@ -60,10 +108,12 @@
                 android:layout_weight="1"
                 android:gravity="center"
                 android:text="Pil"
+                android:textSize="13sp"
                 android:textStyle="bold" />
         </TableRow>
     </TableLayout>
 
+    <!-- Alt Boşluğu Dolduran Kaydırılabilir Tablo Alanı -->
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -77,18 +127,14 @@
             android:stretchColumns="*">
         </TableLayout>
     </ScrollView>
+
     <Button
         android:id="@+id/btnExport"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="VERİLERİ EXCEL'E AKTAR"
-        android:layout_margin="16dp"
+        android:layout_marginTop="5dp"
         android:backgroundTint="#4CAF50"
+        android:text="VERİLERİ EXCEL'E AKTAR"
         android:textColor="#FFFFFF" />
-    <Button
-        android:id="@+id/btnSettings"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Ayarlar"
-        android:layout_margin="16dp"/>
+
 </LinearLayout>

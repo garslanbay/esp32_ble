@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -14,6 +13,7 @@ import android.widget.Button
 import android.widget.TableLayout
 import android.widget.TableRow
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.lifecycleScope
@@ -21,12 +21,11 @@ import com.github.mikephil.charting.charts.LineChart
 import com.github.mikephil.charting.data.Entry
 import com.github.mikephil.charting.data.LineData
 import com.github.mikephil.charting.data.LineDataSet
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import java.util.ArrayList
-import android.widget.Toast
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
 class MainActivity : AppCompatActivity() {
 
     private lateinit var database: AppDatabase
@@ -35,6 +34,9 @@ class MainActivity : AppCompatActivity() {
     private var lastTableUpdateTime = 0L
     private var dataCount = 0f
     private val entries = ArrayList<Entry>()
+    private lateinit var tvLiveTemp: TextView
+    private lateinit var tvLiveMeta: TextView
+    private lateinit var tvLiveBattery: TextView
 
     // Kullanıcıya nereye kaydedeceğini soran dosya oluşturma penceresi
     private val createCsvFileLauncher = registerForActivityResult(
@@ -45,7 +47,104 @@ class MainActivity : AppCompatActivity() {
             writeCsvDataToUri(fileUri)
         }
     }
+    private fun loadFilteredData(filterPosition: Int) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val sharedPrefs = getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
 
+            // DÜZELTME: "Tüm Zamanlar" seçiliyse kullanıcının limitini uygula,
+            // ancak "Son 1 Saat" (1) veya "Son 24 Saat" (2) seçildiyse limitsiz (veya çok yüksek) al.
+            val maxLimit = when (filterPosition) {
+                1, 2 -> 10000  // Zaman filtrelerinde sınırları kaldırıyoruz
+                else -> sharedPrefs.getInt("data_limit", 50)
+            }
+
+            val currentTime = System.currentTimeMillis()
+            val startTime = when (filterPosition) {
+                1 -> currentTime - (1L * 60 * 60 * 1000)      // Son 1 Saat
+                2 -> currentTime - (24L * 60 * 60 * 1000)  // Son 24 Saat
+                else -> 0L                                   // Tüm Zamanlar
+            }
+
+            val dataList = if (startTime == 0L) {
+                database.sensorDao().getRecentSensors(maxLimit)
+            } else {
+                database.sensorDao().getSensorsByTimeRange(startTime, maxLimit)
+            }
+
+            withContext(Dispatchers.Main) {
+                updateChartWithList(dataList)
+                populateFullTable(dataList)
+            }
+        }
+    }
+
+    private fun updateTempColor(temp: Double) {
+        val hexColor = when {
+            temp < 36.0 -> "#63B3ED"
+            temp < 37.5 -> "#4FD1C5"
+            temp < 38.0 -> "#F6AD55"
+            else -> "#F56565"
+        }
+        tvLiveTemp.setTextColor(android.graphics.Color.parseColor(hexColor))
+    }
+    private fun updateBatteryUi(pct: Int?) {
+        if (pct == null || pct < 0) {
+            tvLiveBattery.text = "Pil: --%"
+            tvLiveBattery.setTextColor(Color.parseColor("#CBD5E0"))
+            return
+        }
+
+        val clampedPct = pct.coerceIn(0, 100)
+        tvLiveBattery.text = "Pil: %$clampedPct"
+
+        val colorHex = when {
+            clampedPct <= 15 -> "#F56565" // Kritik düşük (Kırmızı)
+            clampedPct <= 35 -> "#F6AD55" // Azalıyor (Turuncu)
+            else -> "#68D391"             // Normal (Yeşil)
+        }
+        tvLiveBattery.setTextColor(Color.parseColor(colorHex))
+    }
+    private fun updateChartWithList(dataList: List<SensorData>) {
+        runOnUiThread {
+            entries.clear()
+            dataCount = 0f
+
+            // Veritabanından gelen liste eskiden yeniye doğruysa ters çevirebilirsin
+            // veya olduğu gibi ekleyebilirsin:
+            dataList.reversed().forEach { sensor ->
+                entries.add(Entry(dataCount, sensor.temperature.toFloat()))
+                dataCount++
+            }
+
+            val dataSet: LineDataSet
+            if (lineChart.data != null && lineChart.data.dataSetCount > 0) {
+                dataSet = lineChart.data.getDataSetByIndex(0) as LineDataSet
+                dataSet.values = entries
+            } else {
+                dataSet = LineDataSet(entries, "Sıcaklık (°C)").apply {
+                    color = Color.BLUE
+                    lineWidth = 2.5f
+                    setDrawCircles(true)
+                    setCircleColor(Color.RED)
+                    circleRadius = 5f
+                    setDrawCircleHole(true)
+                    setCircleHoleColor(Color.WHITE)
+                    circleHoleRadius = 2.5f
+                    setDrawValues(false)
+                    mode = LineDataSet.Mode.LINEAR
+                }
+                lineChart.data = LineData(dataSet)
+            }
+
+            lineChart.data.notifyDataChanged()
+            lineChart.notifyDataSetChanged()
+            lineChart.setVisibleXRangeMaximum(50f)
+            if (entries.isNotEmpty()) {
+                lineChart.moveViewToX(entries.last().x)
+            }
+            lineChart.invalidate()
+        }
+    }
     private fun writeCsvDataToUri(uri: android.net.Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             val allData = database.sensorDao().getRecentSensors(1000)
@@ -63,7 +162,7 @@ class MainActivity : AppCompatActivity() {
                     writer.append("Tarih/Zaman,Sicaklik (C),Pil (%)\n")
 
                     allData.forEach { data: SensorData ->
-                        writer.append("${data.timestamp},${data.temperature},${data.battery}\n")
+                        writer.append("${data.timestamp},${data.temperature},$(clampedPct)\n")
                     }
                     writer.flush()
                 }
@@ -78,19 +177,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
+    private lateinit var batteryTextView: TextView
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         database = AppDatabase.getDatabase(this)
         lineChart = findViewById(R.id.tempChart)
+        tvLiveTemp = findViewById(R.id.tvLiveTemp)
+        tvLiveMeta = findViewById(R.id.tvLiveMeta)
+        tvLiveBattery = findViewById(R.id.tvLiveBattery)
+        batteryTextView = findViewById(R.id.tvLiveBattery)
 
-        val btnSettings = findViewById<Button>(R.id.btnSettings)
-        btnSettings.setOnClickListener {
-            val intent = Intent(this, SettingsActivity::class.java)
-            startActivity(intent)
-        }
 
         val btnExport = findViewById<Button>(R.id.btnExport)
         btnExport.setOnClickListener {
@@ -99,6 +197,10 @@ class MainActivity : AppCompatActivity() {
         setupChart()
         observeDatabase()
         checkPermissions()
+
+
+
+
     }
     private fun exportDataToExcel() {
         lifecycleScope.launch(Dispatchers.IO) {
@@ -172,6 +274,11 @@ class MainActivity : AppCompatActivity() {
 
                     // 3. UI Güncellemeleri
                     runOnUiThread {
+                        val latest = sensorList.last()
+                        tvLiveTemp.text = String.format("%.2f °C", latest.temperature)
+                        tvLiveMeta.text = "Saat: ${latest.timestamp}  |  RSSI: ${latest.battery} dBm"
+                        updateTempColor(latest.temperature)
+                        //updateBatteryUi(parsedBatteryPct)
                         refreshChartUI() // Grafiği güncelle
 
                         // 4. Tabloyu geçmiş verilerin TAMAMI ile doldur
@@ -265,7 +372,7 @@ class MainActivity : AppCompatActivity() {
             val params = TableRow.LayoutParams(0, TableRow.LayoutParams.WRAP_CONTENT, 1f)
 
             newRow.addView(createCell(data.timestamp, params))
-            newRow.addView(createCell("%.1f°C".format(data.temperature), params, true))
+            newRow.addView(createCell("%.2f°C".format(data.temperature), params, true))
             newRow.addView(createCell("%%%d".format(data.battery), params))
 
             // Yeni veriyi en üste ekle
@@ -287,6 +394,16 @@ class MainActivity : AppCompatActivity() {
             this.textSize = 14f
             if (isBold) setTypeface(null, Typeface.BOLD)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        BleService.attachBatteryTextView(findViewById(R.id.tvLiveBattery))
+    }
+
+    override fun onStop() {
+        BleService.detachBatteryTextView()
+        super.onStop()
     }
 
     private fun checkPermissions() {
