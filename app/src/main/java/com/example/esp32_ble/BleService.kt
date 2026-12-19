@@ -52,7 +52,7 @@ class BleService : Service() {
     private val FILTER_FALLBACK_MS = 45_000L
     private val NO_PACKET_RESTART_MS = 60_000L
 
-    private val ALERT_THRESHOLD = 25.0
+    private val ALERT_THRESHOLD = 38.0
     private var alarmMediaPlayer: MediaPlayer? = null
     private var alarmVibrator: Vibrator? = null
     @Volatile private var isAlarmActive = false
@@ -81,6 +81,7 @@ class BleService : Service() {
         const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
 
         private var batteryTextViewRef: WeakReference<TextView>? = null
+        private var batteryMvTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
 
         fun attachBatteryTextView(textView: TextView) {
@@ -91,11 +92,26 @@ class BleService : Service() {
             batteryTextViewRef?.clear()
             batteryTextViewRef = null
         }
+
+        fun attachBatteryMvTextView(textView: TextView) {
+            batteryMvTextViewRef = WeakReference(textView)
+        }
+
+        fun detachBatteryMvTextView() {
+            batteryMvTextViewRef?.clear()
+            batteryMvTextViewRef = null
+        }
     }
 
     private fun showBatteryInTextView(parsedBatteryPct: Int) {
         mainHandler.post {
             batteryTextViewRef?.get()?.text = "pil = $parsedBatteryPct%"
+        }
+    }
+
+    private fun showBatteryMvInTextView(parsedBatteryMv: Int) {
+        mainHandler.post {
+            batteryMvTextViewRef?.get()?.text = "$parsedBatteryMv mV"
         }
     }
 
@@ -218,6 +234,7 @@ class BleService : Service() {
 
                 var parsedTemp: Double? = null
                 var parsedBatteryPct: Int? = null
+                var parsedBatteryMv: Int? = null
 
                 if (manufacturerData != null && manufacturerData.size >= 2) {
                     val rawLSB = manufacturerData[0].toInt() and 0xFF
@@ -228,6 +245,14 @@ class BleService : Service() {
                     if (manufacturerData.size >= 3) {
                         parsedBatteryPct = (manufacturerData[2].toInt() and 0xFF).coerceIn(0, 100)
                         showBatteryInTextView(parsedBatteryPct)
+                    }
+
+                    if (manufacturerData.size >= 5) {
+                        val mvLsb = manufacturerData[3].toInt() and 0xFF
+                        val mvMsb = manufacturerData[4].toInt() and 0xFF
+                        val mvRaw = ((mvMsb shl 8) or mvLsb) and 0xFFFF
+                        parsedBatteryMv = if (mvRaw in 1500..4500) mvRaw else null
+                        parsedBatteryMv?.let { showBatteryMvInTextView(it) }
                     }
                 } else if (bytes.size >= 27) {
                     val rawMSB = bytes[25].toInt() and 0xFF
@@ -248,7 +273,7 @@ class BleService : Service() {
                             database.sensorDao().insert(
                                 SensorData(temperature = temp, battery = parsedBatteryPct, timestamp = timeStr)
                             )
-                            Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, tarihSaat=$timeStr")
+                            Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, mV=$parsedBatteryMv, tarihSaat=$timeStr")
                         } catch (e: Exception) {
                             Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
                         }
