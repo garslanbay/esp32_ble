@@ -14,11 +14,17 @@ import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -44,6 +50,7 @@ class BleService : Service() {
     private val WATCHDOG_INTERVAL = 30_000L
     private val FILTER_FALLBACK_MS = 45_000L
     private val NO_PACKET_RESTART_MS = 60_000L
+    private val ALARM_THRESHOLD = 38.0
 
     var last_temp = 0.0
     private lateinit var database: AppDatabase
@@ -52,6 +59,8 @@ class BleService : Service() {
     private val SAVE_INTERVAL = 60000L
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var ringtone: Ringtone? = null
+    @Volatile private var alarmActive = false
 
     private var scanCallbackObj: ScanCallback? = null
     @Volatile private var isScanning = false
@@ -67,6 +76,8 @@ class BleService : Service() {
     private var lastLoggedAddress = ""
 
     companion object {
+        const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
+
         private var batteryTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -122,6 +133,11 @@ class BleService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("MY_BLE_TAG", ">>> BleService onStartCommand() TETİKLENDİ <<<")
 
+        if (intent?.action == ACTION_STOP_ALARM) {
+            stopAlarm()
+            return START_STICKY
+        }
+
         try {
             val notification = createNotification()
             startForeground(1, notification)
@@ -140,6 +156,53 @@ class BleService : Service() {
         startWatchdog()
 
         return START_STICKY
+    }
+
+    private fun triggerAlarm(temp: Double) {
+        if (alarmActive) return
+        alarmActive = true
+        Log.w("MY_BLE_TAG", "SICAKLIK ALARMI: $temp °C")
+
+        try {
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)?.apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    isLooping = true
+                }
+                audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                play()
+            }
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "Alarm sesi başlatılamadı: ${e.message}")
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val vib = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                @Suppress("DEPRECATION")
+                vib.vibrate(1000)
+            }
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "Titreşim hatası: ${e.message}")
+        }
+    }
+
+    private fun stopAlarm() {
+        alarmActive = false
+        try {
+            ringtone?.stop()
+        } catch (_: Exception) {
+        }
+        ringtone = null
+        Log.i("MY_BLE_TAG", "Alarm durduruldu.")
     }
 
     private fun startBleScan() {
@@ -195,9 +258,6 @@ class BleService : Service() {
                 lastPacketTime = System.currentTimeMillis()
                 if (filterEnabled) gotPacketWithFilter = true
 
-                val currentTime = System.currentTimeMillis()
-                if (currentTime - lastSaveTime < SAVE_INTERVAL) return
-
                 val scanRecord = result.scanRecord ?: return
                 val bytes = scanRecord.bytes
 
@@ -239,8 +299,14 @@ class BleService : Service() {
 
                 val temp: Double? = parsedTemp
                 if (temp != null && temp >= -40.0 && temp <= 85.0) {
-                    lastSaveTime = currentTime
                     last_temp = temp
+                    if (temp >= ALARM_THRESHOLD) {
+                        triggerAlarm(temp)
+                    }
+
+                    val currentTime = System.currentTimeMillis()
+                    if (currentTime - lastSaveTime < SAVE_INTERVAL) return
+                    lastSaveTime = currentTime
 
                     val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
@@ -369,6 +435,7 @@ class BleService : Service() {
     }
 
     override fun onDestroy() {
+        stopAlarm()
         try {
             scanCallbackObj?.let { bluetoothAdapter?.bluetoothLeScanner?.stopScan(it) }
         } catch (e: SecurityException) {
