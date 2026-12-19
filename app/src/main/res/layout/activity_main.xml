@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -10,15 +11,15 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
         android:text="Canlı Sıcaklık Takibi"
         android:textAlignment="center"
         android:textSize="18sp"
-        android:textStyle="bold" />
+        android:textStyle="bold"
+        android:layout_marginBottom="8dp"/>
 
     <!-- Büyük Anlık Sıcaklık Göstergesi -->
     <LinearLayout
-        android:layout_width="match_parent"
+        android:layout_width="387dp"
         android:layout_height="328dp"
         android:layout_marginBottom="14dp"
         android:background="#1E242B"
@@ -85,7 +86,6 @@
         <TableRow
             android:background="#E0E0E0"
             android:padding="8dp">
-
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
@@ -94,7 +94,6 @@
                 android:text="Zaman"
                 android:textSize="13sp"
                 android:textStyle="bold" />
-
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
@@ -103,7 +102,6 @@
                 android:text="Sıcaklık"
                 android:textSize="13sp"
                 android:textStyle="bold" />
-
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
@@ -126,7 +124,8 @@
             android:id="@+id/historyTable"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:stretchColumns="*" />
+            android:stretchColumns="*">
+        </TableLayout>
     </ScrollView>
 
     <Button
