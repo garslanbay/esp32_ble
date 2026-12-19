@@ -14,17 +14,11 @@ import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.util.Log
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -44,7 +38,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 class BleService : Service() {
-    // nRF Connect'ten doğrulanan gerçek nRF51822 adresi (büyük harf olmalı)
     private val targetDeviceAddress = "E6:7C:75:5F:5D:C1"
     private val USE_MAC_FILTER = true
     private val KEEP_CPU_AWAKE = true
@@ -52,10 +45,6 @@ class BleService : Service() {
     private val FILTER_FALLBACK_MS = 45_000L
     private val NO_PACKET_RESTART_MS = 60_000L
 
-    private val ALERT_THRESHOLD = 38.0
-    private var alarmMediaPlayer: MediaPlayer? = null
-    private var alarmVibrator: Vibrator? = null
-    @Volatile private var isAlarmActive = false
     var last_temp = 0.0
     private lateinit var database: AppDatabase
     private var bluetoothAdapter: BluetoothAdapter? = null
@@ -78,8 +67,6 @@ class BleService : Service() {
     private var lastLoggedAddress = ""
 
     companion object {
-        const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
-
         private var batteryTextViewRef: WeakReference<TextView>? = null
         private var batteryMvTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -105,13 +92,13 @@ class BleService : Service() {
 
     private fun showBatteryInTextView(parsedBatteryPct: Int) {
         mainHandler.post {
-            batteryTextViewRef?.get()?.text = "pil = $parsedBatteryPct%"
+            batteryTextViewRef?.get()?.text = "Pil: %$parsedBatteryPct"
         }
     }
 
     private fun showBatteryMvInTextView(parsedBatteryMv: Int) {
         mainHandler.post {
-            batteryMvTextViewRef?.get()?.text = "$parsedBatteryMv mV"
+            batteryMvTextViewRef?.get()?.text = "Pil: $parsedBatteryMv mV"
         }
     }
 
@@ -152,11 +139,6 @@ class BleService : Service() {
             Log.e("MY_BLE_TAG", "startForeground HATA: ${e.message}", e)
             stopSelf()
             return START_NOT_STICKY
-        }
-
-        if (intent?.action == ACTION_STOP_ALARM) {
-            stopAlarm()
-            return START_STICKY
         }
 
         if (KEEP_CPU_AWAKE && wakeLock?.isHeld != true) {
@@ -278,10 +260,6 @@ class BleService : Service() {
                             Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
                         }
                     }
-
-                    if (temp > ALERT_THRESHOLD) {
-                        triggerAlert(temp)
-                    }
                 }
             }
 
@@ -396,112 +374,6 @@ class BleService : Service() {
             .build()
     }
 
-    private fun triggerAlert(temp: Double) {
-        if (isAlarmActive) return
-        isAlarmActive = true
-
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            getSystemService(VibratorManager::class.java)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Vibrator::class.java)
-        }
-        alarmVibrator = vibrator
-        val pattern = longArrayOf(0, 700, 500)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-        } else {
-            @Suppress("DEPRECATION")
-            vibrator?.vibrate(pattern, 0)
-        }
-
-        try {
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            stopAlarmMediaOnly()
-            alarmMediaPlayer = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                setDataSource(applicationContext, alarmUri)
-                isLooping = true
-                prepare()
-                start()
-            }
-        } catch (e: Exception) {
-            Log.e("MY_BLE_TAG", "Sürekli alarm sesi başlatılamadı: ${e.message}", e)
-        }
-
-        showHighTempNotification(temp)
-    }
-
-    private fun stopAlarmMediaOnly() {
-        try {
-            alarmMediaPlayer?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            alarmMediaPlayer?.release()
-        } catch (_: Exception) {
-        }
-        alarmMediaPlayer = null
-    }
-
-    fun stopAlarm() {
-        isAlarmActive = false
-        stopAlarmMediaOnly()
-        try {
-            alarmVibrator?.cancel()
-        } catch (_: Exception) {
-        }
-        alarmVibrator = null
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.cancel(2)
-    }
-
-    private fun showHighTempNotification(temp: Double) {
-        val channelId = "ble_temp_alarm_channel"
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                "Yüksek Sıcaklık Alarmı",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Sıcaklık 38°C üzerine çıktığında uyarır"
-                enableVibration(true)
-            }
-            manager.createNotificationChannel(channel)
-        }
-
-        val fullScreenIntent = Intent(this, AlarmActivity::class.java).apply {
-            putExtra("EXTRA_TEMP", temp)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val fullScreenPendingIntent = PendingIntent.getActivity(
-            this, 102, fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("YÜKSEK SICAKLIK ALARMI!")
-            .setContentText(String.format(Locale.getDefault(), "Sıcaklık %.2f °C (Eşik: 38.0 °C)", temp))
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setFullScreenIntent(fullScreenPendingIntent, true)
-            .setContentIntent(fullScreenPendingIntent)
-            .setOngoing(true)
-            .setAutoCancel(false)
-            .build()
-
-        manager.notify(2, notification)
-    }
-
     override fun onDestroy() {
         try {
             scanCallbackObj?.let { bluetoothAdapter?.bluetoothLeScanner?.stopScan(it) }
@@ -511,7 +383,6 @@ class BleService : Service() {
         isScanning = false
         scanCallbackObj = null
         screenReceiver = null
-        stopAlarm()
         serviceScope.cancel()
         if (wakeLock?.isHeld == true) wakeLock?.release()
         Log.d("MY_BLE_TAG", ">>> BleService onDestroy() <<<")
