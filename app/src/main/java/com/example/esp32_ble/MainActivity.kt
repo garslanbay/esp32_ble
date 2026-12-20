@@ -64,7 +64,8 @@ class MainActivity : AppCompatActivity() {
             val dataList = if (startTime == 0L) {
                 database.sensorDao().getRecentSensors(maxLimit)
             } else {
-                database.sensorDao().getSensorsByTimeRange(startTime, maxLimit)
+                database.sensorDao().getSensorsByTimeRange(startTime, currentTime)
+                    .take(maxLimit)
             }
 
             withContext(Dispatchers.Main) {
@@ -86,13 +87,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateBatteryUi(pct: Int?) {
         if (pct == null || pct < 0) {
-            tvLiveBattery.text = "Pil: --% (-- mV)"
+            tvLiveBattery.text = "Pil: --%"
             tvLiveBattery.setTextColor(Color.parseColor("#CBD5E0"))
             return
         }
 
         val clampedPct = pct.coerceIn(0, 100)
-        tvLiveBattery.text = "Pil: %$clampedPct (-- mV)"
+        tvLiveBattery.text = "Pil: %$clampedPct"
 
         val colorHex = when {
             clampedPct <= 15 -> "#F56565"
@@ -275,6 +276,7 @@ class MainActivity : AppCompatActivity() {
                         tvLiveTemp.text = String.format("%.2f °C", latest.temperature)
                         tvLiveMeta.text = "Saat: ${latest.timestamp}  |  RSSI: ${latest.battery} dBm"
                         updateTempColor(latest.temperature)
+                        updateBatteryUi(latest.battery)
                         refreshChartUI()
                         populateFullTable(sensorList)
                     }
