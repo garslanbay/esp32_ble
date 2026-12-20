@@ -1,6 +1,5 @@
 package com.example.esp32_ble
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,345 +7,583 @@ import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
-import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import java.lang.ref.WeakReference
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class BleService : Service() {
+    private val targetDeviceAddress = "E6:7C:75:5F:5D:C1"
+    private val USE_MAC_FILTER = true
+    private val SCAN_WINDOW_MS = 15_000L
+    private val SCAN_PAUSE_MS = 45_000L
+    private val WAKELOCK_TIMEOUT_MS = 16_000L
+    private val WATCHDOG_INTERVAL = 30_000L
+    private val FILTER_FALLBACK_MS = 45_000L
+    private val NO_PACKET_RESTART_MS = 90_000L
+    private val ALARM_THRESHOLD = 30.0
+
+    var last_temp = 0.0
+    private lateinit var database: AppDatabase
+    private var bluetoothAdapter: BluetoothAdapter? = null
+    private var lastSaveTime = 0L
+    private val SAVE_INTERVAL = 60000L
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var ringtone: Ringtone? = null
+    @Volatile private var alarmActive = false
+    @Volatile private var alarmMutedForCurrentHighTemp = false
+
+    private var scanCallbackObj: ScanCallback? = null
+    @Volatile private var isScanning = false
+    @Volatile private var filterEnabled = USE_MAC_FILTER
+    @Volatile private var gotPacketWithFilter = false
+    @Volatile private var lastPacketTime = 0L
+    private var scanStartTime = 0L
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var watchdogJob: Job? = null
+    private var dutyCycleJob: Job? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    private val scanMutex = Mutex()
+    private val seenAddresses = HashSet<String>()
+    private var lastLoggedAddress = ""
 
     companion object {
-        private const val TAG = "BleService"
-        private const val CHANNEL_ID = "esp32_ble_adv_channel"
-        private const val NOTIFICATION_ID = 1001
+        const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
+        const val EXTRA_TEMP = "EXTRA_TEMP"
+        private const val ALARM_NOTIFICATION_ID = 2
 
-        // Hedef bileklik / sensör MAC adresi
-        const val TARGET_MAC = "E6:7C:75:5F:5D:C1"
+        private var batteryTextViewRef: WeakReference<TextView>? = null
+        private val mainHandler = Handler(Looper.getMainLooper())
 
-        // Reklam paketindeki sıcaklık alanını kendi yayın formatınıza göre ayarlayın:
-        // - Manufacturer Specific Data kullanan cihazlarda Company ID (ör. 0xFFFF)
-        // - Service Data kullanan cihazlarda null bırakıp parseAdvertisement'ta ilgili UUID'yi okuyun
-        private val MANUFACTURER_ID: Int? = null
+        private var lastBatteryPct: Int? = null
+        private var lastBatteryMv: Int? = null
 
-        // Duty-cycle tarama penceresi (ms)
-        private const val SCAN_WINDOW_MS = 15_000L      // 15 sn tarama
-        private const val SCAN_PAUSE_MS = 45_000L       // 45 sn bekleme
-        private const val WAKELOCK_TIMEOUT_MS = 16_000L // Pencere üst sınırını geçmeyen kısa kilit
-
-        // Yüksek sıcaklık alarm eşiği (°C)
-        private const val HIGH_TEMP_ALARM_C = 38.0
-
-        const val ACTION_STATUS = "com.example.esp32_ble.ACTION_STATUS"
-        const val EXTRA_STATE = "state"
-        const val EXTRA_TEMP = "temp"
-        const val EXTRA_RSSI = "rssi"
-
-        @Volatile
-        private var batteryTextRef: WeakReference<TextView>? = null
-
-        @Volatile
-        private var latestBatteryPct: Int? = null
-
-        fun attachBatteryTextView(textView: TextView?) {
-            batteryTextRef = textView?.let { WeakReference(it) }
-            val pct = latestBatteryPct ?: return
-            textView?.post { textView.text = "$pct%" }
+        fun attachBatteryTextView(textView: TextView) {
+            batteryTextViewRef = WeakReference(textView)
+            renderBatteryText()
         }
 
         fun detachBatteryTextView() {
-            batteryTextRef?.clear()
-            batteryTextRef = null
+            batteryTextViewRef?.clear()
+            batteryTextViewRef = null
         }
-    }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var bluetoothManager: BluetoothManager? = null
-    private var bluetoothAdapter: BluetoothAdapter? = null
-    private var scanner: BluetoothLeScanner? = null
-
-    private var powerManager: PowerManager? = null
-    private var shortWakeLock: PowerManager.WakeLock? = null
-
-    private var isDestroyed = false
-    private var isScanning = false
-
-    private var latestTempC: Double? = null
-    private var latestRssi: Int? = null
-    private var lastAdvTimestampMs: Long = 0L
-
-    private val scanStopRunnable = Runnable {
-        stopBleScanInternal()
-        if (!isDestroyed) {
-            scheduleNextScanCycle(SCAN_PAUSE_MS)
-        }
-    }
-
-    private val scanStartRunnable = Runnable {
-        if (!isDestroyed) {
-            startBleScanWindow()
+        private fun renderBatteryText() {
+            val pctText = lastBatteryPct?.let { "%$it" } ?: "--%"
+            val mvText = lastBatteryMv?.let { "$it mV" } ?: "-- mV"
+            mainHandler.post {
+                batteryTextViewRef?.get()?.text = "Pil: $pctText ($mvText)"
+            }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Reklam dinleme başlatılıyor..."))
+        Log.d("MY_BLE_TAG", ">>> BleService onCreate() TETİKLENDİ <<<")
 
-        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        bluetoothAdapter = bluetoothManager?.adapter
-        scanner = bluetoothAdapter?.bluetoothLeScanner
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ESP32:WakeLock").apply {
+                setReferenceCounted(false)
+            }
+            database = AppDatabase.getDatabase(this)
 
-        startBleScanWindow()
+            val notification = createNotification()
+            startForeground(1, notification)
+
+            val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            bluetoothAdapter = bluetoothManager.adapter
+
+            if (bluetoothAdapter == null) {
+                Log.e("MY_BLE_TAG", "HATA: Cihazda Bluetooth adaptörü bulunamadı!")
+            } else if (!bluetoothAdapter!!.isEnabled) {
+                Log.w("MY_BLE_TAG", "UYARI: Bluetooth kapalı! Taramalar çalışmayabilir.")
+            }
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "onCreate sırasında HATA oluştu: ${e.message}", e)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!isScanning) {
-            mainHandler.removeCallbacks(scanStartRunnable)
-            startBleScanWindow()
+        Log.d("MY_BLE_TAG", ">>> BleService onStartCommand() TETİKLENDİ <<<")
+
+        if (intent?.action == ACTION_STOP_ALARM) {
+            stopAlarm()
+            return START_STICKY
         }
+
+        try {
+            val notification = createNotification()
+            startForeground(1, notification)
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "startForeground HATA: ${e.message}", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        startDutyCycle()
+        startWatchdog()
+
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onDestroy() {
-        isDestroyed = true
-        mainHandler.removeCallbacksAndMessages(null)
-        stopBleScanInternal()
-        releaseShortWakeLock()
-        detachBatteryTextView()
-        super.onDestroy()
-    }
-
-    @SuppressLint("WakelockTimeout")
-    private fun acquireShortWakeLock(tagSuffix: String) {
+    private fun acquireShortWakeLock(durationMs: Long = WAKELOCK_TIMEOUT_MS) {
         try {
-            val pm = powerManager ?: return
-            if (shortWakeLock == null) {
-                shortWakeLock = pm.newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK,
-                    "ESP32:AdvLock:$tagSuffix"
-                ).apply {
-                    setReferenceCounted(false)
-                }
-            }
-            shortWakeLock?.acquire(WAKELOCK_TIMEOUT_MS)
+            wakeLock?.acquire(durationMs)
         } catch (e: Exception) {
-            Log.w(TAG, "WakeLock acquire hatası: ${e.message}")
+            Log.e("MY_BLE_TAG", "WakeLock acquire HATA: ${e.message}")
         }
     }
 
-    private fun releaseShortWakeLock() {
+    private fun releaseWakeLockIfHeld() {
         try {
-            shortWakeLock?.let {
-                if (it.isHeld) {
-                    it.release()
-                }
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
             }
         } catch (e: Exception) {
-            Log.w(TAG, "WakeLock release hatası: ${e.message}")
+            Log.e("MY_BLE_TAG", "WakeLock release HATA: ${e.message}")
         }
     }
 
-    private fun scheduleNextScanCycle(delayMs: Long) {
-        mainHandler.removeCallbacks(scanStartRunnable)
-        if (!isDestroyed) {
-            mainHandler.postDelayed(scanStartRunnable, delayMs)
+    private fun startDutyCycle() {
+        if (dutyCycleJob?.isActive == true) return
+        dutyCycleJob = serviceScope.launch {
+            while (isActive) {
+                acquireShortWakeLock(WAKELOCK_TIMEOUT_MS)
+                startBleScan()
+                delay(SCAN_WINDOW_MS)
+                stopBleScanLocked()
+                if (!alarmActive) {
+                    releaseWakeLockIfHeld()
+                }
+                delay(SCAN_PAUSE_MS)
+            }
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startBleScanWindow() {
-        if (isDestroyed) return
+    private fun triggerAlarm(temp: Double) {
+        if (alarmActive || alarmMutedForCurrentHighTemp) return
+        alarmActive = true
+        acquireShortWakeLock(60_000L)
+        Log.w("MY_BLE_TAG", "SICAKLIK ALARMI: $temp °C")
 
-        val adapter = bluetoothAdapter
-        if (adapter == null || !adapter.isEnabled) {
-            updateNotification("Bluetooth kapalı — bekleniyor")
-            scheduleNextScanCycle(SCAN_PAUSE_MS)
+        showAlarmFullScreenNotification(temp)
+
+        try {
+            val alarmIntent = Intent(this, AlarmActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                putExtra(EXTRA_TEMP, temp)
+            }
+            startActivity(alarmIntent)
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "AlarmActivity doğrudan açılamadı: ${e.message}")
+        }
+
+        try {
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)?.apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    isLooping = true
+                }
+                audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                play()
+            }
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "Alarm sesi başlatılamadı: ${e.message}")
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 400), 0))
+            } else {
+                @Suppress("DEPRECATION")
+                val vib = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                @Suppress("DEPRECATION")
+                vib.vibrate(longArrayOf(0, 700, 400), 0)
+            }
+        } catch (e: Exception) {
+            Log.e("MY_BLE_TAG", "Titreşim hatası: ${e.message}")
+        }
+    }
+
+    private fun stopAlarm() {
+        alarmActive = false
+        alarmMutedForCurrentHighTemp = true
+
+        try {
+            ringtone?.stop()
+        } catch (_: Exception) {
+        }
+        ringtone = null
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.cancel()
+            } else {
+                @Suppress("DEPRECATION")
+                val vib = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                @Suppress("DEPRECATION")
+                vib.cancel()
+            }
+        } catch (_: Exception) {
+        }
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(ALARM_NOTIFICATION_ID)
+        if (!isScanning) {
+            releaseWakeLockIfHeld()
+        }
+        Log.i("MY_BLE_TAG", "Alarm durduruldu.")
+    }
+
+    private fun showAlarmFullScreenNotification(temp: Double) {
+        val channelId = "ble_alarm_channel"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Yüksek Sıcaklık Alarmı",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "38.0 °C üzeri sıcaklık alarmı"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        val alarmIntent = Intent(this, AlarmActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+            putExtra(EXTRA_TEMP, temp)
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            this,
+            200,
+            alarmIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val stopIntent = Intent(this, BleService::class.java).apply {
+            action = ACTION_STOP_ALARM
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            201,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setContentTitle("YÜKSEK SICAKLIK ALARMI")
+            .setContentText(String.format(Locale.getDefault(), "%.2f °C", temp))
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .addAction(android.R.drawable.ic_lock_silent_mode, "Alarmı Sustur", stopPendingIntent)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .build()
+
+        manager.notify(ALARM_NOTIFICATION_ID, notification)
+    }
+
+    private fun startBleScan() {
+        if (isScanning) {
+            Log.d("MY_BLE_TAG", "Tarama zaten aktif, tekrar başlatılmadı")
             return
         }
 
-        val leScanner = adapter.bluetoothLeScanner ?: return
-        stopBleScanInternal()
+        if (bluetoothAdapter?.isEnabled != true) {
+            Log.w("MY_BLE_TAG", "Bluetooth kapalı veya hazır değil")
+            return
+        }
 
-        val filters = listOf(
-            ScanFilter.Builder()
-                .setDeviceAddress(TARGET_MAC)
-                .build()
-        )
+        val scanner = bluetoothAdapter?.bluetoothLeScanner
+        if (scanner == null) {
+            Log.e("MY_BLE_TAG", "BluetoothLeScanner alınamadı!")
+            return
+        }
+
+        val scanCallback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val deviceName = result.scanRecord?.deviceName ?: try {
+                    result.device.name
+                } catch (_: SecurityException) {
+                    null
+                } ?: ""
+
+                val msd = result.scanRecord?.getManufacturerSpecificData(0x0059)
+                val hasNordicBeaconData = (msd?.size ?: 0) >= 20
+
+                if (!filterEnabled && seenAddresses.size < 60 && seenAddresses.add(result.device.address)) {
+                    Log.d(
+                        "MY_BLE_TAG",
+                        "TARAMA: [${result.device.address}] ad='$deviceName' RSSI=${result.rssi} msd0059=${msd?.size}"
+                    )
+                }
+
+                if (!hasNordicBeaconData &&
+                    !deviceName.contains("Nordic_HTS") &&
+                    result.device.address != targetDeviceAddress
+                ) {
+                    return
+                }
+
+                if (result.device.address != lastLoggedAddress) {
+                    lastLoggedAddress = result.device.address
+                    Log.i(
+                        "MY_BLE_TAG",
+                        "YENİ CİHAZ KABUL EDİLDİ: [${result.device.address}] ad='$deviceName' msd0059=${msd?.size}"
+                    )
+                }
+
+                lastPacketTime = System.currentTimeMillis()
+                if (filterEnabled) gotPacketWithFilter = true
+
+                val scanRecord = result.scanRecord ?: return
+                val bytes = scanRecord.bytes
+
+                val manufacturerData: ByteArray? = scanRecord.getManufacturerSpecificData(0x0059)
+                    ?: scanRecord.getManufacturerSpecificData(0xFFFF)
+
+                var parsedTemp: Double? = null
+                var parsedBatteryPct: Int? = null
+                var parsedBatteryMv: Int? = null
+
+                if (manufacturerData != null && manufacturerData.size >= 2) {
+                    val rawLSB = manufacturerData[0].toInt() and 0xFF
+                    val rawMSB = manufacturerData[1].toInt() and 0xFF
+                    val rawSigned: Short = (((rawMSB shl 8) or rawLSB)).toShort()
+                    parsedTemp = rawSigned.toDouble() / 100.0
+
+                    if (manufacturerData.size >= 3) {
+                        parsedBatteryPct = (manufacturerData[2].toInt() and 0xFF).coerceIn(0, 100)
+                        lastBatteryPct = parsedBatteryPct
+                        renderBatteryText()
+                    }
+
+                    if (manufacturerData.size >= 5) {
+                        val mvLsb = manufacturerData[3].toInt() and 0xFF
+                        val mvMsb = manufacturerData[4].toInt() and 0xFF
+                        val mvRaw = ((mvMsb shl 8) or mvLsb) and 0xFFFF
+                        parsedBatteryMv = if (mvRaw in 1500..4500) mvRaw else null
+                        parsedBatteryMv?.let {
+                            lastBatteryMv = it
+                            renderBatteryText()
+                        }
+                    }
+                } else if (bytes.size >= 27) {
+                    val rawMSB = bytes[25].toInt() and 0xFF
+                    val rawLSB = bytes[26].toInt() and 0xFF
+                    val rawSigned: Short = (((rawMSB shl 8) or rawLSB)).toShort()
+                    parsedTemp = rawSigned.toDouble() / 100.0
+                }
+
+                val temp: Double? = parsedTemp
+                if (temp != null && temp >= -40.0 && temp <= 85.0) {
+                    last_temp = temp
+                    if (temp >= ALARM_THRESHOLD) {
+                        triggerAlarm(temp)
+                    } else {
+                        alarmMutedForCurrentHighTemp = false
+                    }
+
+                    val currentTime = System.currentTimeMillis()
+                    if (currentTime - lastSaveTime < SAVE_INTERVAL) return
+                    lastSaveTime = currentTime
+
+                    val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+
+                    serviceScope.launch {
+                        try {
+                            database.sensorDao().insert(
+                                SensorData(temperature = temp, battery = parsedBatteryPct, timestamp = timeStr)
+                            )
+                            Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, mV=$parsedBatteryMv, tarihSaat=$timeStr")
+                        } catch (e: Exception) {
+                            Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
+                        }
+                    }
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                isScanning = false
+                scanCallbackObj = null
+                Log.e("MY_BLE_TAG", "Scan Hatası Kodu: $errorCode")
+            }
+        }
+
+        val scanFilters: List<ScanFilter>? = if (filterEnabled) {
+            listOf(buildMacFilter())
+        } else {
+            null
+        }
 
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-            .setMatchMode(ScanSettings.MATCH_MODE_STICKY)
-            .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
-            .setReportDelay(0L)
             .build()
 
-        acquireShortWakeLock("scan")
         try {
-            leScanner.startScan(filters, settings, scanCallback)
+            scanner.startScan(scanFilters, settings, scanCallback)
+            scanCallbackObj = scanCallback
             isScanning = true
-            updateNotification(formatStatusText("Taranıyor (15 sn)"))
-            mainHandler.removeCallbacks(scanStopRunnable)
-            mainHandler.postDelayed(scanStopRunnable, SCAN_WINDOW_MS)
+            val now = System.currentTimeMillis()
+            scanStartTime = now
+            if (lastPacketTime == 0L) lastPacketTime = now
+            Log.d("MY_BLE_TAG", "BLE taraması BAŞLATILDI (15s pencere, Balanced, MAC filtresi: $filterEnabled)")
+        } catch (e: SecurityException) {
+            isScanning = false
+            scanCallbackObj = null
+            Log.e("MY_BLE_TAG", "İzin Eksik: ${e.message}")
         } catch (e: Exception) {
             isScanning = false
-            releaseShortWakeLock()
-            Log.e(TAG, "startScan hatası: ${e.message}")
-            scheduleNextScanCycle(SCAN_PAUSE_MS)
+            scanCallbackObj = null
+            Log.e("MY_BLE_TAG", "startScan HATA: ${e.message}", e)
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun stopBleScanInternal() {
-        mainHandler.removeCallbacks(scanStopRunnable)
-        if (!isScanning) return
-        try {
-            bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
-        } catch (e: Exception) {
-            Log.w(TAG, "stopScan hatası: ${e.message}")
-        } finally {
-            isScanning = false
-            releaseShortWakeLock()
-        }
+    private fun buildMacFilter(): ScanFilter {
+        return ScanFilter.Builder()
+            .setDeviceAddress(targetDeviceAddress)
+            .build()
     }
 
-    private val scanCallback = object : ScanCallback() {
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val device = result.device ?: return
-            if (!device.address.equals(TARGET_MAC, ignoreCase = true)) return
-
-            latestRssi = result.rssi
-            lastAdvTimestampMs = System.currentTimeMillis()
-
-            val parsedTemp = extractTempFromScanRecord(result)
-            if (parsedTemp != null) {
-                latestTempC = parsedTemp
-                handleTemperature(parsedTemp)
-            } else {
-                updateNotification(formatStatusText("Reklam alındı"))
-                publishStatus("ADV")
+    private suspend fun stopBleScanLocked() {
+        scanMutex.withLock {
+            try {
+                scanCallbackObj?.let { bluetoothAdapter?.bluetoothLeScanner?.stopScan(it) }
+            } catch (e: Exception) {
+                Log.e("MY_BLE_TAG", "stopScan HATA: ${e.message}")
+            } finally {
+                scanCallbackObj = null
+                isScanning = false
             }
         }
+    }
 
-        override fun onBatchScanResults(results: List<ScanResult>) {
-            for (res in results) {
-                onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, res)
+    private suspend fun restartBleScan() {
+        stopBleScanLocked()
+        delay(500)
+        acquireShortWakeLock(WAKELOCK_TIMEOUT_MS)
+        startBleScan()
+    }
+
+    private fun startWatchdog() {
+        if (watchdogJob?.isActive == true) return
+        watchdogJob = serviceScope.launch {
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL)
+                val now = System.currentTimeMillis()
+                val sincePacketSec = (now - lastPacketTime) / 1000
+                Log.d(
+                    "MY_BLE_TAG",
+                    "HEARTBEAT: servis canlı, tarama=$isScanning, MAC filtresi=$filterEnabled, son paket $sincePacketSec sn önce"
+                )
+
+                if (filterEnabled && !gotPacketWithFilter && (now - scanStartTime) > FILTER_FALLBACK_MS) {
+                    filterEnabled = false
+                    restartBleScan()
+                } else if (lastPacketTime > 0L && (now - lastPacketTime) > NO_PACKET_RESTART_MS) {
+                    restartBleScan()
+                }
             }
         }
-
-        override fun onScanFailed(errorCode: Int) {
-            Log.w(TAG, "onScanFailed: $errorCode")
-            isScanning = false
-            releaseShortWakeLock()
-            scheduleNextScanCycle(SCAN_PAUSE_MS)
-        }
     }
 
-    private fun extractTempFromScanRecord(result: ScanResult): Double? {
-        val record = result.scanRecord ?: return null
+    private fun createNotification(): Notification {
+        val channelId = "ble_service_channel"
+        val channelName = "Bluetooth Takip Servisi"
 
-        MANUFACTURER_ID?.let { companyId ->
-            val mfgData = record.getManufacturerSpecificData(companyId)
-            if (mfgData != null && mfgData.size >= 2) {
-                return parseInt16CentiCelsius(mfgData, 0)
-            }
-        }
-
-        val serviceDataMap = record.serviceData
-        if (serviceDataMap != null && serviceDataMap.isNotEmpty()) {
-            val firstBytes = serviceDataMap.values.firstOrNull()
-            if (firstBytes != null && firstBytes.size >= 2) {
-                return parseInt16CentiCelsius(firstBytes, 0)
-            }
-        }
-
-        return null
-    }
-
-    private fun parseInt16CentiCelsius(bytes: ByteArray, offset: Int): Double {
-        val raw = ByteBuffer.wrap(bytes, offset, 2)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .short
-            .toInt()
-        return raw / 100.0
-    }
-
-    private fun handleTemperature(tempC: Double) {
-        if (tempC >= HIGH_TEMP_ALARM_C) {
-            acquireShortWakeLock("alarm")
-            updateNotification("ALARM: %.2f °C (RSSI %d)".format(tempC, latestRssi ?: 0))
-            mainHandler.postDelayed({ releaseShortWakeLock() }, WAKELOCK_TIMEOUT_MS)
-        } else {
-            updateNotification(formatStatusText("%.2f °C".format(tempC)))
-        }
-        publishStatus("TEMP")
-    }
-
-    private fun formatStatusText(prefix: String): String {
-        val rssiPart = latestRssi?.let { " | RSSI $it" } ?: ""
-        return "$prefix$rssiPart"
-    }
-
-    private fun publishStatus(state: String) {
-        val intent = Intent(ACTION_STATUS).apply {
-            setPackage(packageName)
-            putExtra(EXTRA_STATE, state)
-            latestTempC?.let { putExtra(EXTRA_TEMP, it) }
-            latestRssi?.let { putExtra(EXTRA_RSSI, it) }
-            putExtra("last_adv_ms", lastAdvTimestampMs)
-        }
-        sendBroadcast(intent)
-    }
-
-    private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                CHANNEL_ID,
-                "ESP32 BLE Reklam Takibi",
+                channelId,
+                channelName,
                 NotificationManager.IMPORTANCE_LOW
             )
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
         }
-    }
 
-    private fun buildNotification(text: String): Notification {
-        val openIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val intent = Intent(this, MainActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, intent, PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("esp32_ble")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentIntent(pi)
+
+        return NotificationCompat.Builder(this, channelId)
+            .setContentTitle("Sıcaklık Takibi Aktif")
+            .setContentText("Cihazdan veri bekleniyor...")
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentIntent(pendingIntent)
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
             .build()
     }
 
-    private fun updateNotification(text: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(text))
+    override fun onDestroy() {
+        stopAlarm()
+        dutyCycleJob?.cancel()
+        try {
+            scanCallbackObj?.let { bluetoothAdapter?.bluetoothLeScanner?.stopScan(it) }
+        } catch (e: SecurityException) {
+            Log.e("MY_BLE_TAG", "stopScan izin hatası: ${e.message}")
+        }
+        isScanning = false
+        scanCallbackObj = null
+        screenReceiver = null
+        serviceScope.cancel()
+        releaseWakeLockIfHeld()
+        Log.d("MY_BLE_TAG", ">>> BleService onDestroy() <<<")
+        super.onDestroy()
     }
+
+    override fun onBind(intent: Intent?): IBinder? = null
 }
