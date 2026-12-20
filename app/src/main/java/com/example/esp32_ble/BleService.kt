@@ -21,7 +21,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -38,7 +40,7 @@ class BleService : Service() {
         // Reklam paketindeki sıcaklık alanını kendi yayın formatınıza göre ayarlayın:
         // - Manufacturer Specific Data kullanan cihazlarda Company ID (ör. 0xFFFF)
         // - Service Data kullanan cihazlarda null bırakıp parseAdvertisement'ta ilgili UUID'yi okuyun
-        private const val MANUFACTURER_ID: Int? = null
+        private val MANUFACTURER_ID: Int? = null
 
         // Duty-cycle tarama penceresi (ms)
         private const val SCAN_WINDOW_MS = 15_000L      // 15 sn tarama
@@ -52,6 +54,23 @@ class BleService : Service() {
         const val EXTRA_STATE = "state"
         const val EXTRA_TEMP = "temp"
         const val EXTRA_RSSI = "rssi"
+
+        @Volatile
+        private var batteryTextRef: WeakReference<TextView>? = null
+
+        @Volatile
+        private var latestBatteryPct: Int? = null
+
+        fun attachBatteryTextView(textView: TextView?) {
+            batteryTextRef = textView?.let { WeakReference(it) }
+            val pct = latestBatteryPct ?: return
+            textView?.post { textView.text = "$pct%" }
+        }
+
+        fun detachBatteryTextView() {
+            batteryTextRef?.clear()
+            batteryTextRef = null
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -110,6 +129,7 @@ class BleService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         stopBleScanInternal()
         releaseShortWakeLock()
+        detachBatteryTextView()
         super.onDestroy()
     }
 
@@ -242,7 +262,6 @@ class BleService : Service() {
     private fun extractTempFromScanRecord(result: ScanResult): Double? {
         val record = result.scanRecord ?: return null
 
-        // 1) Belirli bir Manufacturer ID tanımlıysa onu oku
         MANUFACTURER_ID?.let { companyId ->
             val mfgData = record.getManufacturerSpecificData(companyId)
             if (mfgData != null && mfgData.size >= 2) {
@@ -250,7 +269,6 @@ class BleService : Service() {
             }
         }
 
-        // 2) Değilse ilk Service Data içindeki 2+ byte veriyi dene
         val serviceDataMap = record.serviceData
         if (serviceDataMap != null && serviceDataMap.isNotEmpty()) {
             val firstBytes = serviceDataMap.values.firstOrNull()
@@ -259,7 +277,6 @@ class BleService : Service() {
             }
         }
 
-        // 3) Yedek: raw bytes içinde 2 byte'lık sıcaklık yoksa null döner
         return null
     }
 
