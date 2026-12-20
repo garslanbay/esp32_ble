@@ -64,7 +64,8 @@ class MainActivity : AppCompatActivity() {
             val dataList = if (startTime == 0L) {
                 database.sensorDao().getRecentSensors(maxLimit)
             } else {
-                database.sensorDao().getSensorsByTimeRange(startTime, maxLimit)
+                database.sensorDao().getSensorsByTimeRange(startTime, currentTime)
+                    .take(maxLimit)
             }
 
             withContext(Dispatchers.Main) {
@@ -84,15 +85,17 @@ class MainActivity : AppCompatActivity() {
         tvLiveTemp.setTextColor(Color.parseColor(hexColor))
     }
 
-    private fun updateBatteryUi(pct: Int?) {
+    private fun updateBatteryUi(pct: Int?, mv: Int? = null) {
         if (pct == null || pct < 0) {
-            tvLiveBattery.text = "Pil: --% (-- mV)"
+            val mvLabel = mv?.let { "$it mV" } ?: "-- mV"
+            tvLiveBattery.text = "Pil: --% ($mvLabel)"
             tvLiveBattery.setTextColor(Color.parseColor("#CBD5E0"))
             return
         }
 
         val clampedPct = pct.coerceIn(0, 100)
-        tvLiveBattery.text = "Pil: %$clampedPct (-- mV)"
+        val mvLabel = mv?.let { "$it mV" } ?: "-- mV"
+        tvLiveBattery.text = "Pil: %$clampedPct ($mvLabel)"
 
         val colorHex = when {
             clampedPct <= 15 -> "#F56565"
@@ -156,11 +159,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 contentResolver.openOutputStream(uri)?.use { outputStream ->
                     val writer = java.io.OutputStreamWriter(outputStream)
-                    writer.append("Tarih/Zaman,Sicaklik (C),Pil (%)\n")
+                    writer.append("Tarih/Zaman,Sicaklik (C),Pil (%),Pil (mV)\n")
 
                     allData.forEach { data: SensorData ->
                         val bat = data.battery?.toString() ?: ""
-                        writer.append("${data.timestamp},${data.temperature},$bat\n")
+                        val mv = data.batteryMv?.toString() ?: ""
+                        writer.append("${data.timestamp},${data.temperature},$bat,$mv\n")
                     }
                     writer.flush()
                 }
@@ -220,10 +224,12 @@ class MainActivity : AppCompatActivity() {
                 val file = java.io.File(downloadsDir, fileName)
 
                 val writer = java.io.FileWriter(file)
-                writer.append("Tarih/Zaman,Sicaklik (C),Pil (%)\n")
+                writer.append("Tarih/Zaman,Sicaklik (C),Pil (%),Pil (mV)\n")
 
                 allData.forEach { data: SensorData ->
-                    writer.append("${data.timestamp},${data.temperature},${data.battery}\n")
+                    val bat = data.battery?.toString() ?: ""
+                    val mv = data.batteryMv?.toString() ?: ""
+                    writer.append("${data.timestamp},${data.temperature},$bat,$mv\n")
                 }
                 writer.flush()
                 writer.close()
@@ -273,8 +279,11 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         val latest = sensorList.last()
                         tvLiveTemp.text = String.format("%.2f °C", latest.temperature)
-                        tvLiveMeta.text = "Saat: ${latest.timestamp}  |  RSSI: ${latest.battery} dBm"
+                        val pctLabel = latest.battery?.let { "%$it" } ?: "--%"
+                        val mvLabel = latest.batteryMv?.let { "$it mV" } ?: "-- mV"
+                        tvLiveMeta.text = "Saat: ${latest.timestamp}  |  Pil: $pctLabel ($mvLabel)"
                         updateTempColor(latest.temperature)
+                        updateBatteryUi(latest.battery, latest.batteryMv)
                         refreshChartUI()
                         populateFullTable(sensorList)
                     }
@@ -325,10 +334,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             val params = TableRow.LayoutParams(0, TableRow.LayoutParams.WRAP_CONTENT, 1f)
+            val pctText = data.battery?.let { "%$it" } ?: "--%"
+            val mvText = data.batteryMv?.let { "$it mV" } ?: "-- mV"
 
             newRow.addView(createCell(data.timestamp, params))
             newRow.addView(createCell("%.2f°C".format(data.temperature), params, true))
-            newRow.addView(createCell("%%%d".format(data.battery), params))
+            newRow.addView(createCell(pctText, params))
+            newRow.addView(createCell(mvText, params))
 
             tableLayout.addView(newRow, 0)
 
