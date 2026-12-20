@@ -64,8 +64,7 @@ class MainActivity : AppCompatActivity() {
             val dataList = if (startTime == 0L) {
                 database.sensorDao().getRecentSensors(maxLimit)
             } else {
-                database.sensorDao().getSensorsByTimeRange(startTime, currentTime)
-                    .take(maxLimit)
+                database.sensorDao().getSensorsByTimeRange(startTime, maxLimit)
             }
 
             withContext(Dispatchers.Main) {
