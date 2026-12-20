@@ -25,7 +25,7 @@ interface SensorDao {
     suspend fun getRecentSensors(limit: Int): List<SensorData>
 
     @Query("SELECT * FROM sensor_table WHERE timestamp BETWEEN :startTime AND :endTime ORDER BY id DESC")
-    suspend fun getSensorsByTimeRange(startTime: String, endTime: String): List<SensorData>
+    suspend fun getSensorsByTimeRange(startTime: Long, endTime: Long): List<SensorData>
 
     @Query("SELECT * FROM sensor_table ORDER BY id DESC LIMIT 1")
     suspend fun getLatestData(): SensorData?
