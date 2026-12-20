@@ -2,23 +2,21 @@ package com.example.esp32_ble
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import kotlinx.coroutines.flow.Flow // Bunu ekledik
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SensorDao {
-    @Insert
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(data: SensorData)
 
-    // ORDER BY id ASC yaptık: Grafik için veriler 1,2,3... diye gitmeli
-    @Query("SELECT * FROM sensor_table ORDER BY id ASC")
+    @Query("SELECT * FROM sensor_table ORDER BY id DESC")
     fun getAllData(): Flow<List<SensorData>>
 
-    // Dışa aktarma ve limitli gösterim için BU METOT ŞARTTIR:
-    @Query("SELECT * FROM sensor_table ORDER BY id DESC LIMIT :limit")
-    suspend fun getRecentSensors(limit: Int): List<SensorData>
-    // BU YENİ SORGUTU EKLEYİN:
-    @Query("SELECT * FROM sensor_table WHERE timestamp >= :startTime ORDER BY id DESC LIMIT :limit")
-    suspend fun getSensorsByTimeRange(startTime: Long, limit: Int): List<SensorData>
+    @Query("SELECT * FROM sensor_table ORDER BY id DESC")
+    suspend fun getAllDataSync(): List<SensorData>
 
+    @Query("DELETE FROM sensor_table")
+    suspend fun deleteAll()
 }
