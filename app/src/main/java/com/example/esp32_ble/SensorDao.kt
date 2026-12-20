@@ -1,35 +1,24 @@
 package com.example.esp32_ble
 
 import androidx.room.Dao
-import androidx.room.Delete
 import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.Flow // Bunu ekledik
 
 @Dao
 interface SensorDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insert(data: SensorData)
 
-    @Delete
-    suspend fun delete(data: SensorData)
-
-    @Query("SELECT * FROM sensor_table ORDER BY id DESC")
+    // ORDER BY id ASC yaptık: Grafik için veriler 1,2,3... diye gitmeli
+    @Query("SELECT * FROM sensor_table ORDER BY id ASC")
     fun getAllData(): Flow<List<SensorData>>
 
-    @Query("SELECT * FROM sensor_table ORDER BY id DESC")
-    suspend fun getAllDataSync(): List<SensorData>
-
+    // Dışa aktarma ve limitli gösterim için BU METOT ŞARTTIR:
     @Query("SELECT * FROM sensor_table ORDER BY id DESC LIMIT :limit")
     suspend fun getRecentSensors(limit: Int): List<SensorData>
+    // BU YENİ SORGUTU EKLEYİN:
+    @Query("SELECT * FROM sensor_table WHERE timestamp >= :startTime ORDER BY id DESC LIMIT :limit")
+    suspend fun getSensorsByTimeRange(startTime: Long, limit: Int): List<SensorData>
 
-    @Query("SELECT * FROM sensor_table WHERE timestamp BETWEEN :startTime AND :endTime ORDER BY id DESC")
-    suspend fun getSensorsByTimeRange(startTime: Long, endTime: Long): List<SensorData>
-
-    @Query("SELECT * FROM sensor_table ORDER BY id DESC LIMIT 1")
-    suspend fun getLatestData(): SensorData?
-
-    @Query("DELETE FROM sensor_table")
-    suspend fun deleteAll()
 }
