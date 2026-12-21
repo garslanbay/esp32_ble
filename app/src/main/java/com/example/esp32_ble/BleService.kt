@@ -54,6 +54,10 @@ class BleService : Service() {
     private val UI_UPDATE_INTERVAL = 5_000L               // YENİ: UI güncelleme sınırı
     private val ALARM_THRESHOLD = 30.0
 
+private val ALARM_SNOOZE_MS = 5 * 60_000L      // 5 dk sonra tekrar alarm
+private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince sıfırla
+@Volatile private var alarmMutedUntil = 0L
+
     var last_temp = 0.0
     private lateinit var database: AppDatabase
     private var bluetoothAdapter: BluetoothAdapter? = null
@@ -235,8 +239,8 @@ class BleService : Service() {
 
     private fun stopAlarm() {
         alarmActive = false
-        alarmMutedForCurrentHighTemp = true
-
+    alarmMutedForCurrentHighTemp = true
+    alarmMutedUntil = System.currentTimeMillis()
         try {
             ringtone?.stop()
         } catch (_: Exception) {
@@ -410,10 +414,13 @@ class BleService : Service() {
                 if (temp != null && temp >= -40.0 && temp <= 85.0) {
                     last_temp = temp
                     if (temp >= ALARM_THRESHOLD) {
-                        triggerAlarm(temp)
-                    } else {
-                        alarmMutedForCurrentHighTemp = false
-                    }
+    if (alarmMutedForCurrentHighTemp && nowMs >= alarmMutedUntil) {
+        alarmMutedForCurrentHighTemp = false      // erteleme süresi doldu
+    }
+    triggerAlarm(temp)
+} else if (temp < ALARM_THRESHOLD - ALARM_RESET_HYST) {
+    alarmMutedForCurrentHighTemp = false
+}
 
                     val currentTime = System.currentTimeMillis()
                     if (currentTime - lastSaveTime < SAVE_INTERVAL) return
