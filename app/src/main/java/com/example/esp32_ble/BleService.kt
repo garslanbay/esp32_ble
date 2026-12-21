@@ -240,7 +240,7 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
     private fun stopAlarm() {
         alarmActive = false
     alarmMutedForCurrentHighTemp = true
-    alarmMutedUntil = System.currentTimeMillis()
+    alarmMutedUntil = System.currentTimeMillis() + ALARM_SNOOZE_MS
         try {
             ringtone?.stop()
         } catch (_: Exception) {
