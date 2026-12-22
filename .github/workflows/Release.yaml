@@ -1,4 +1,4 @@
-name: meme Build and Release APK
+name: Build and Release APK
 
 on:
   workflow_dispatch:

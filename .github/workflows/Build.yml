@@ -1,10 +1,10 @@
-name: meme Build Android APK
+name: Build Android APK
 
 on:
   push:
-    branches: [ "automatic-meme", "main" ]
+    branches: [ "master2", "main" ]
   pull_request:
-    branches: [ "automatic-meme", "main" ]
+    branches: [ "master2", "main" ]
   workflow_dispatch:
 
 jobs:
