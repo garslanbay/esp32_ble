@@ -65,7 +65,11 @@ class MainActivity : AppCompatActivity() {
             val dataList = if (startTime == 0L) {
                 database.sensorDao().getRecentSensors(maxLimit)
             } else {
-                database.sensorDao().getSensorsByTimeRange(startTime, maxLimit)
+                val startTimestamp = java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm:ss",
+                    java.util.Locale.getDefault()
+                ).format(java.util.Date(startTime))
+                database.sensorDao().getSensorsByTimeRange(startTimestamp, maxLimit)
             }
 
             withContext(Dispatchers.Main) {
@@ -274,7 +278,9 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         val latest = sensorList.last()
                         tvLiveTemp.text = String.format("%.2f °C", latest.temperature)
-                        tvLiveMeta.text = "Saat: ${latest.timestamp}  |  RSSI: ${latest.battery} dBm"
+                        tvLiveMeta.text = "Saat: ${latest.timestamp}  |  Pil: ${
+                            latest.battery?.let { "%$it" } ?: "--%"
+                        }"
                         updateTempColor(latest.temperature)
                         refreshChartUI()
                         populateFullTable(sensorList)
@@ -329,7 +335,7 @@ class MainActivity : AppCompatActivity() {
 
             newRow.addView(createCell(data.timestamp, params))
             newRow.addView(createCell("%.2f°C".format(data.temperature), params, true))
-            newRow.addView(createCell("%%%d".format(data.battery), params))
+            newRow.addView(createCell(data.battery?.let { "%$it" } ?: "--%", params))
 
             tableLayout.addView(newRow, 0)
 
@@ -379,6 +385,27 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1)
         } else {
             startBleService()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1) {
+            val allGranted = grantResults.isNotEmpty() &&
+                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            if (allGranted) {
+                startBleService()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Bluetooth izni verilmedi. Takip başlatılamadı.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 

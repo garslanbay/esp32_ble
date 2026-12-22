@@ -17,8 +17,7 @@ interface SensorDao {
     // Dışa aktarma ve limitli gösterim için BU METOT ŞARTTIR:
     @Query("SELECT * FROM sensor_table ORDER BY id DESC LIMIT :limit")
     suspend fun getRecentSensors(limit: Int): List<SensorData>
-    // BU YENİ SORGUTU EKLEYİN:
-    @Query("SELECT * FROM sensor_table WHERE timestamp >= :startTime ORDER BY id DESC LIMIT :limit")
-    suspend fun getSensorsByTimeRange(startTime: Long, limit: Int): List<SensorData>
+    @Query("SELECT * FROM sensor_table WHERE timestamp >= :startTimestamp ORDER BY id DESC LIMIT :limit")
+    suspend fun getSensorsByTimeRange(startTimestamp: String, limit: Int): List<SensorData>
 
 }
