@@ -28,7 +28,7 @@ class AlarmActivity : AppCompatActivity() {
 
         val temp = intent.getDoubleExtra(BleService.EXTRA_ALARM_TEMP, 0.0)
         val tvAlarmTemp = findViewById<TextView>(R.id.tvAlarmTemp)
-        val btnDismissAlarm = findViewById<Button>(R.id.btnDismissAlarm)
+        val btnDismissAlarm = findViewById<Button>(R.id.btnStopAlarm)
 
         tvAlarmTemp.text = String.format("%.2f °C", temp)
 
