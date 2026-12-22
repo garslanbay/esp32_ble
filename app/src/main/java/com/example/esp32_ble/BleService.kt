@@ -431,7 +431,12 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
                     serviceScope.launch {
                         try {
                             database.sensorDao().insert(
-                                SensorData(temperature = temp, battery = parsedBatteryPct, timestamp = timeStr)
+                                SensorData(
+                                    temperature = temp,
+                                    battery = parsedBatteryPct,
+                                    batteryMv = parsedBatteryMv,
+                                    timestamp = timeStr
+                                )
                             )
                             Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, mV=$parsedBatteryMv, tarihSaat=$timeStr")
                         } catch (e: Exception) {
