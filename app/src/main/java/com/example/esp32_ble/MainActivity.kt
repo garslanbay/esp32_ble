@@ -30,7 +30,6 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var database: AppDatabase
     private lateinit var lineChart: LineChart
-    private val ALERT_THRESHOLD = 38.0
     private var dataCount = 0f
     private val entries = ArrayList<Entry>()
     private lateinit var tvLiveTemp: TextView
@@ -83,7 +82,7 @@ class MainActivity : AppCompatActivity() {
         val hexColor = when {
             temp < 36.0 -> "#63B3ED"
             temp < 37.5 -> "#4FD1C5"
-            temp < ALERT_THRESHOLD -> "#F6AD55"
+            temp < 38.0 -> "#F6AD55"
             else -> "#F56565"
         }
         tvLiveTemp.setTextColor(Color.parseColor(hexColor))
@@ -91,13 +90,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateBatteryUi(pct: Int?) {
         if (pct == null || pct < 0) {
-            tvLiveBattery.text = "Pil: --% (-- mV)"
+            tvLiveBattery.text = "Pil: --%"
             tvLiveBattery.setTextColor(Color.parseColor("#CBD5E0"))
             return
         }
 
         val clampedPct = pct.coerceIn(0, 100)
-        tvLiveBattery.text = "Pil: %$clampedPct (-- mV)"
+        tvLiveBattery.text = "Pil: %$clampedPct"
 
         val colorHex = when {
             clampedPct <= 15 -> "#F56565"
@@ -282,6 +281,7 @@ class MainActivity : AppCompatActivity() {
                             latest.battery?.let { "%$it" } ?: "--%"
                         }"
                         updateTempColor(latest.temperature)
+                        updateBatteryUi(latest.battery)
                         refreshChartUI()
                         populateFullTable(sensorList)
                     }

@@ -14,6 +14,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -28,6 +29,7 @@ import android.os.VibratorManager
 import android.util.Log
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -45,12 +47,16 @@ import kotlinx.coroutines.sync.withLock
 
 class BleService : Service() {
     private val targetDeviceAddress = "E6:7C:75:5F:5D:C1"
-    private val USE_MAC_FILTER = true
-    private val KEEP_CPU_AWAKE = true
-    private val WATCHDOG_INTERVAL = 30_000L
-    private val FILTER_FALLBACK_MS = 45_000L
-    private val NO_PACKET_RESTART_MS = 60_000L
-    private val ALARM_THRESHOLD = 38.0
+    private val KEEP_CPU_AWAKE = false                    // DEĞİŞTİ: kalıcı WakeLock kapalı
+    private val WATCHDOG_INTERVAL = 60_000L               // DEĞİŞTİ: 30 sn -> 60 sn
+    private val NO_PACKET_RESTART_MS = 5 * 60_000L        // DEĞİŞTİ: 60 sn -> 5 dk
+    private val MIN_PROCESS_INTERVAL = 2_000L             // YENİ: paket işleme sınırı
+    private val UI_UPDATE_INTERVAL = 5_000L               // YENİ: UI güncelleme sınırı
+    private val ALARM_THRESHOLD = 30.0
+
+private val ALARM_SNOOZE_MS = 5 * 60_000L      // 5 dk sonra tekrar alarm
+private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince sıfırla
+@Volatile private var alarmMutedUntil = 0L
 
     var last_temp = 0.0
     private lateinit var database: AppDatabase
@@ -65,20 +71,20 @@ class BleService : Service() {
 
     private var scanCallbackObj: ScanCallback? = null
     @Volatile private var isScanning = false
-    @Volatile private var filterEnabled = USE_MAC_FILTER
-    @Volatile private var gotPacketWithFilter = false
     @Volatile private var lastPacketTime = 0L
+    @Volatile private var lastProcessTime = 0L            // YENİ
+    @Volatile private var lastUiUpdate = 0L               // YENİ
     private var scanStartTime = 0L
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watchdogJob: Job? = null
     private var screenReceiver: BroadcastReceiver? = null
     private val scanMutex = Mutex()
-    private val seenAddresses = HashSet<String>()
     private var lastLoggedAddress = ""
 
     companion object {
         const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
-        const val EXTRA_ALARM_TEMP = "com.example.esp32_ble.EXTRA_ALARM_TEMP"
+        const val EXTRA_TEMP = "EXTRA_TEMP"
+        private const val ALARM_NOTIFICATION_ID = 2
 
         private var batteryTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -96,23 +102,25 @@ class BleService : Service() {
             batteryTextViewRef = null
         }
 
-        fun stopAlarmFromActivity(context: Context) {
-            val intent = Intent(context, BleService::class.java).apply {
-                action = ACTION_STOP_ALARM
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-        }
-
         private fun renderBatteryText() {
+            if (batteryTextViewRef?.get() == null) return   // DEĞİŞTİ: view yoksa UI'a post etme
             val pctText = lastBatteryPct?.let { "%$it" } ?: "--%"
             val mvText = lastBatteryMv?.let { "$it mV" } ?: "-- mV"
             mainHandler.post {
                 batteryTextViewRef?.get()?.text = "Pil: $pctText ($mvText)"
             }
+        }
+    }
+
+    // YENİ: foreground service tipi ile başlatma
+    private fun startFg(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this, 1, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+        } else {
+            startForeground(1, notification)
         }
     }
 
@@ -128,7 +136,7 @@ class BleService : Service() {
             database = AppDatabase.getDatabase(this)
 
             val notification = createNotification()
-            startForeground(1, notification)
+            startFg(notification)                          // DEĞİŞTİ
 
             val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
             bluetoothAdapter = bluetoothManager.adapter
@@ -148,13 +156,12 @@ class BleService : Service() {
 
         if (intent?.action == ACTION_STOP_ALARM) {
             stopAlarm()
-            updateNotification()
             return START_STICKY
         }
 
         try {
             val notification = createNotification()
-            startForeground(1, notification)
+            startFg(notification)                          // DEĞİŞTİ
         } catch (e: Exception) {
             Log.e("MY_BLE_TAG", "startForeground HATA: ${e.message}", e)
             stopSelf()
@@ -175,17 +182,27 @@ class BleService : Service() {
     private fun triggerAlarm(temp: Double) {
         if (alarmActive || alarmMutedForCurrentHighTemp) return
         alarmActive = true
-        updateNotification()
         Log.w("MY_BLE_TAG", "SICAKLIK ALARMI: $temp °C")
+
+        try {                                              // YENİ: alarm için kısa WakeLock
+            wakeLock?.acquire(10_000L)
+        } catch (_: Exception) {
+        }
+
+        showAlarmFullScreenNotification(temp)
 
         try {
             val alarmIntent = Intent(this, AlarmActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(EXTRA_ALARM_TEMP, temp)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                putExtra(EXTRA_TEMP, temp)
             }
             startActivity(alarmIntent)
         } catch (e: Exception) {
-            Log.e("MY_BLE_TAG", "AlarmActivity açılamadı: ${e.message}", e)
+            Log.e("MY_BLE_TAG", "AlarmActivity doğrudan açılamadı: ${e.message}")
         }
 
         try {
@@ -208,12 +225,12 @@ class BleService : Service() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE))
+                vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 400), 0))
             } else {
                 @Suppress("DEPRECATION")
                 val vib = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                 @Suppress("DEPRECATION")
-                vib.vibrate(1000)
+                vib.vibrate(longArrayOf(0, 700, 400), 0)
             }
         } catch (e: Exception) {
             Log.e("MY_BLE_TAG", "Titreşim hatası: ${e.message}")
@@ -222,7 +239,8 @@ class BleService : Service() {
 
     private fun stopAlarm() {
         alarmActive = false
-        alarmMutedForCurrentHighTemp = true
+    alarmMutedForCurrentHighTemp = true
+    alarmMutedUntil = System.currentTimeMillis() + ALARM_SNOOZE_MS
         try {
             ringtone?.stop()
         } catch (_: Exception) {
@@ -241,7 +259,67 @@ class BleService : Service() {
             }
         } catch (_: Exception) {
         }
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(ALARM_NOTIFICATION_ID)
         Log.i("MY_BLE_TAG", "Alarm durduruldu.")
+    }
+
+    private fun showAlarmFullScreenNotification(temp: Double) {
+        val channelId = "ble_alarm_channel"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Yüksek Sıcaklık Alarmı",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "38.0 °C üzeri sıcaklık alarmı"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        val alarmIntent = Intent(this, AlarmActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+            putExtra(EXTRA_TEMP, temp)
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            this,
+            200,
+            alarmIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val stopIntent = Intent(this, BleService::class.java).apply {
+            action = ACTION_STOP_ALARM
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            201,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setContentTitle("YÜKSEK SICAKLIK ALARMI")
+            .setContentText(String.format(Locale.getDefault(), "%.2f °C", temp))
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .addAction(android.R.drawable.ic_lock_silent_mode, "Alarmı Sustur", stopPendingIntent)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .build()
+
+        manager.notify(ALARM_NOTIFICATION_ID, notification)
     }
 
     private fun startBleScan() {
@@ -263,28 +341,25 @@ class BleService : Service() {
 
         val scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val deviceName = result.scanRecord?.deviceName ?: try {
-                    result.device.name
-                } catch (_: SecurityException) {
-                    null
-                } ?: ""
-
                 val msd = result.scanRecord?.getManufacturerSpecificData(0x0059)
                 val hasNordicBeaconData = (msd?.size ?: 0) >= 20
 
-                if (!filterEnabled && seenAddresses.size < 60 && seenAddresses.add(result.device.address)) {
-                    Log.d(
-                        "MY_BLE_TAG",
-                        "TARAMA: [${result.device.address}] ad='$deviceName' RSSI=${result.rssi} msd0059=${msd?.size}"
-                    )
-                }
+                val deviceName = result.scanRecord?.deviceName ?: ""
 
                 if (!hasNordicBeaconData &&
                     !deviceName.contains("Nordic_HTS") &&
-                    result.device.address != targetDeviceAddress
+                    result.device.address != targetDeviceAddress &&
+                    result.scanRecord?.getManufacturerSpecificData(0xFFFF) == null
                 ) {
                     return
                 }
+
+                val nowMs = System.currentTimeMillis()
+                lastPacketTime = nowMs
+
+                // YENİ: paket işleme throttle
+                if (nowMs - lastProcessTime < MIN_PROCESS_INTERVAL) return
+                lastProcessTime = nowMs
 
                 if (result.device.address != lastLoggedAddress) {
                     lastLoggedAddress = result.device.address
@@ -293,9 +368,6 @@ class BleService : Service() {
                         "YENİ CİHAZ KABUL EDİLDİ: [${result.device.address}] ad='$deviceName' msd0059=${msd?.size}"
                     )
                 }
-
-                lastPacketTime = System.currentTimeMillis()
-                if (filterEnabled) gotPacketWithFilter = true
 
                 val scanRecord = result.scanRecord ?: return
                 val bytes = scanRecord.bytes
@@ -306,6 +378,7 @@ class BleService : Service() {
                 var parsedTemp: Double? = null
                 var parsedBatteryPct: Int? = null
                 var parsedBatteryMv: Int? = null
+                val uiDue = nowMs - lastUiUpdate >= UI_UPDATE_INTERVAL
 
                 if (manufacturerData != null && manufacturerData.size >= 2) {
                     val rawLSB = manufacturerData[0].toInt() and 0xFF
@@ -316,7 +389,6 @@ class BleService : Service() {
                     if (manufacturerData.size >= 3) {
                         parsedBatteryPct = (manufacturerData[2].toInt() and 0xFF).coerceIn(0, 100)
                         lastBatteryPct = parsedBatteryPct
-                        renderBatteryText()
                     }
 
                     if (manufacturerData.size >= 5) {
@@ -324,10 +396,12 @@ class BleService : Service() {
                         val mvMsb = manufacturerData[4].toInt() and 0xFF
                         val mvRaw = ((mvMsb shl 8) or mvLsb) and 0xFFFF
                         parsedBatteryMv = if (mvRaw in 1500..4500) mvRaw else null
-                        parsedBatteryMv?.let {
-                            lastBatteryMv = it
-                            renderBatteryText()
-                        }
+                        parsedBatteryMv?.let { lastBatteryMv = it }
+                    }
+
+                    if (uiDue) {                           // DEĞİŞTİ: UI'ı seyrek güncelle
+                        lastUiUpdate = nowMs
+                        renderBatteryText()
                     }
                 } else if (bytes.size >= 27) {
                     val rawMSB = bytes[25].toInt() and 0xFF
@@ -340,10 +414,13 @@ class BleService : Service() {
                 if (temp != null && temp >= -40.0 && temp <= 85.0) {
                     last_temp = temp
                     if (temp >= ALARM_THRESHOLD) {
-                        triggerAlarm(temp)
-                    } else {
-                        alarmMutedForCurrentHighTemp = false
-                    }
+    if (alarmMutedForCurrentHighTemp && nowMs >= alarmMutedUntil) {
+        alarmMutedForCurrentHighTemp = false      // erteleme süresi doldu
+    }
+    triggerAlarm(temp)
+} else if (temp < ALARM_THRESHOLD - ALARM_RESET_HYST) {
+    alarmMutedForCurrentHighTemp = false
+}
 
                     val currentTime = System.currentTimeMillis()
                     if (currentTime - lastSaveTime < SAVE_INTERVAL) return
@@ -371,14 +448,11 @@ class BleService : Service() {
             }
         }
 
-        val scanFilters: List<ScanFilter>? = if (filterEnabled) {
-            listOf(buildMacFilter())
-        } else {
-            null
-        }
+        // DEĞİŞTİ: her zaman filtreli (ekran kapalıyken taramanın sürmesi için), MAC yerine üretici verisi
+        val scanFilters: List<ScanFilter> = buildFilters()
 
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)   // DEĞİŞTİ
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
             .build()
 
@@ -389,7 +463,7 @@ class BleService : Service() {
             val now = System.currentTimeMillis()
             scanStartTime = now
             lastPacketTime = now
-            Log.d("MY_BLE_TAG", "BLE taraması BAŞLATILDI (Balanced, MAC filtresi: $filterEnabled)")
+            Log.d("MY_BLE_TAG", "BLE taraması BAŞLATILDI (Low power, üretici verisi filtresi)")
         } catch (e: SecurityException) {
             isScanning = false
             scanCallbackObj = null
@@ -401,11 +475,11 @@ class BleService : Service() {
         }
     }
 
-    private fun buildMacFilter(): ScanFilter {
-        return ScanFilter.Builder()
-            .setDeviceAddress(targetDeviceAddress)
-            .build()
-    }
+    // DEĞİŞTİ: buildMacFilter yerine
+    private fun buildFilters(): List<ScanFilter> = listOf(
+        ScanFilter.Builder().setManufacturerData(0x0059, byteArrayOf()).build(),
+        ScanFilter.Builder().setManufacturerData(0xFFFF, byteArrayOf()).build()
+    )
 
     private suspend fun restartBleScan() {
         scanMutex.withLock {
@@ -432,24 +506,17 @@ class BleService : Service() {
                 val sincePacketSec = (now - lastPacketTime) / 1000
                 Log.d(
                     "MY_BLE_TAG",
-                    "HEARTBEAT: servis canlı, tarama=$isScanning, MAC filtresi=$filterEnabled, son paket $sincePacketSec sn önce"
+                    "HEARTBEAT: servis canlı, tarama=$isScanning, son paket $sincePacketSec sn önce"
                 )
 
+                // DEĞİŞTİ: filtresiz fallback kaldırıldı
                 if (!isScanning) {
                     startBleScan()
-                } else if (filterEnabled && !gotPacketWithFilter && (now - scanStartTime) > FILTER_FALLBACK_MS) {
-                    filterEnabled = false
-                    restartBleScan()
                 } else if ((now - lastPacketTime) > NO_PACKET_RESTART_MS) {
                     restartBleScan()
                 }
             }
         }
-    }
-
-    private fun updateNotification() {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(1, createNotification())
     }
 
     private fun createNotification(): Notification {
@@ -471,25 +538,13 @@ class BleService : Service() {
             this, 0, intent, PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = Intent(this, BleService::class.java).apply {
-            action = ACTION_STOP_ALARM
-        }
-        val stopPendingIntent = PendingIntent.getService(
-            this, 100, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val builder = NotificationCompat.Builder(this, channelId)
-            .setContentTitle(if (alarmActive) "SICAKLIK ALARMI!" else "Sıcaklık Takibi Aktif")
-            .setContentText(if (alarmActive) "Yüksek sıcaklık algılandı: $last_temp °C" else "Cihazdan veri bekleniyor...")
+        return NotificationCompat.Builder(this, channelId)
+            .setContentTitle("Sıcaklık Takibi Aktif")
+            .setContentText("Cihazdan veri bekleniyor...")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
-
-        if (alarmActive) {
-            builder.addAction(android.R.drawable.ic_lock_silent_mode, "Alarmı Sustur", stopPendingIntent)
-        }
-
-        return builder.build()
+            .build()
     }
 
     override fun onDestroy() {
