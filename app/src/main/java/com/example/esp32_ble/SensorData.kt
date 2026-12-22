@@ -8,5 +8,6 @@ data class SensorData(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val temperature: Double,
     val battery: Int?,
+    val batteryMv: Int? = null,
     val timestamp: String
 )

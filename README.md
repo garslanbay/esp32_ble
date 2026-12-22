@@ -5,10 +5,10 @@ ESP32 veya uyumlu BLE sensöründen sıcaklık ve pil bilgilerini alıp Android 
 ## Özellikler
 
 - BLE üzerinden sensör verisi tarama
-- Anlık sıcaklık ve pil bilgisini gösterme
+- Anlık sıcaklık, pil yüzdesi ve pil voltajını (mV) gösterme
 - Ölçümleri yerel Room veritabanına kaydetme
-- Sıcaklık geçmişini grafik ve tablo olarak görüntüleme
-- Geçmiş verileri CSV olarak dışa aktarma
+- Sıcaklık geçmişini grafik ve pil ölçümlerini tablo olarak görüntüleme
+- Sıcaklık, pil yüzdesi ve mV değerlerini CSV olarak dışa aktarma
 - Sıcaklık eşiği aşıldığında sesli, titreşimli ve ekran alarmı
 - Arka planda tarama için foreground service ve tarama watchdog'u
 

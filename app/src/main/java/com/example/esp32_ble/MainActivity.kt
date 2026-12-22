@@ -160,11 +160,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 contentResolver.openOutputStream(uri)?.use { outputStream ->
                     val writer = java.io.OutputStreamWriter(outputStream)
-                    writer.append("Tarih/Zaman,Sicaklik (C),Pil (%)\n")
+                    writer.append("Tarih/Zaman,Sicaklik (C),Pil (%),Pil (mV)\n")
 
                     allData.forEach { data: SensorData ->
                         val bat = data.battery?.toString() ?: ""
-                        writer.append("${data.timestamp},${data.temperature},$bat\n")
+                        val batteryMv = data.batteryMv?.toString() ?: ""
+                        writer.append("${data.timestamp},${data.temperature},$bat,$batteryMv\n")
                     }
                     writer.flush()
                 }
@@ -224,10 +225,12 @@ class MainActivity : AppCompatActivity() {
                 val file = java.io.File(downloadsDir, fileName)
 
                 val writer = java.io.FileWriter(file)
-                writer.append("Tarih/Zaman,Sicaklik (C),Pil (%)\n")
+                writer.append("Tarih/Zaman,Sicaklik (C),Pil (%),Pil (mV)\n")
 
                 allData.forEach { data: SensorData ->
-                    writer.append("${data.timestamp},${data.temperature},${data.battery}\n")
+                    writer.append(
+                        "${data.timestamp},${data.temperature},${data.battery ?: ""},${data.batteryMv ?: ""}\n"
+                    )
                 }
                 writer.flush()
                 writer.close()
@@ -279,7 +282,7 @@ class MainActivity : AppCompatActivity() {
                         tvLiveTemp.text = String.format("%.2f °C", latest.temperature)
                         tvLiveMeta.text = "Saat: ${latest.timestamp}  |  Pil: ${
                             latest.battery?.let { "%$it" } ?: "--%"
-                        }"
+                        } (${latest.batteryMv?.let { "$it mV" } ?: "-- mV"})"
                         updateTempColor(latest.temperature)
                         updateBatteryUi(latest.battery)
                         refreshChartUI()
@@ -336,6 +339,7 @@ class MainActivity : AppCompatActivity() {
             newRow.addView(createCell(data.timestamp, params))
             newRow.addView(createCell("%.2f°C".format(data.temperature), params, true))
             newRow.addView(createCell(data.battery?.let { "%$it" } ?: "--%", params))
+            newRow.addView(createCell(data.batteryMv?.let { "$it mV" } ?: "-- mV", params))
 
             tableLayout.addView(newRow, 0)
 
