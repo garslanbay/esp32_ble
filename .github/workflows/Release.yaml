@@ -7,9 +7,6 @@ on:
         description: "Boş bırakılırsa otomatik etiket oluşturulur"
         required: false
         default: ""
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
