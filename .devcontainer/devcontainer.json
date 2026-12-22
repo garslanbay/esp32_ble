@@ -1,0 +1,10 @@
+{
+  "name": "esp32_ble",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "saoudrizwan.claude-dev"
+      ]
+    }
+  }
+}
