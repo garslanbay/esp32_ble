@@ -87,10 +87,13 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         private const val ALARM_NOTIFICATION_ID = 2
 
         private var batteryTextViewRef: WeakReference<TextView>? = null
+        private var metaTextViewRef: WeakReference<TextView>? = null
         private val mainHandler = Handler(Looper.getMainLooper())
 
-        private var lastBatteryPct: Int? = null
-        private var lastBatteryMv: Int? = null
+        @Volatile private var lastBatteryPct: Int? = null
+        @Volatile private var lastBatteryMv: Int? = null
+        @Volatile private var lastRssi: Int? = null
+        @Volatile private var lastSampleTime: String? = null
 
         fun attachBatteryTextView(textView: TextView) {
             batteryTextViewRef = WeakReference(textView)
@@ -102,12 +105,42 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
             batteryTextViewRef = null
         }
 
+        fun attachMetaTextView(textView: TextView) {
+            metaTextViewRef = WeakReference(textView)
+            renderMetaText()
+        }
+
+        fun detachMetaTextView() {
+            metaTextViewRef?.clear()
+            metaTextViewRef = null
+        }
+
+        // DB'den gelen son kaydı canlı meta satırına başlangıç değeri olarak besler
+        fun updateLiveMeta(timestamp: String?, batteryPct: Int?, batteryMv: Int?) {
+            timestamp?.let { lastSampleTime = it }
+            batteryPct?.let { lastBatteryPct = it }
+            batteryMv?.let { lastBatteryMv = it }
+            renderMetaText()
+        }
+
         private fun renderBatteryText() {
             if (batteryTextViewRef?.get() == null) return   // DEĞİŞTİ: view yoksa UI'a post etme
             val pctText = lastBatteryPct?.let { "%$it" } ?: "--%"
             val mvText = lastBatteryMv?.let { "$it mV" } ?: "-- mV"
             mainHandler.post {
                 batteryTextViewRef?.get()?.text = "Pil: $pctText ($mvText)"
+            }
+        }
+
+        private fun renderMetaText() {
+            if (metaTextViewRef?.get() == null) return
+            val timeText = lastSampleTime ?: "--:--:--"
+            val pctText = lastBatteryPct?.let { "%$it" } ?: "--%"
+            val mvText = lastBatteryMv?.let { "$it mV" } ?: "-- mV"
+            val rssiText = lastRssi?.let { "$it dBm" } ?: "-- dBm"
+            mainHandler.post {
+                metaTextViewRef?.get()?.text =
+                    "Saat: $timeText  |  Pil: $pctText ($mvText)  |  RSSI: $rssiText"
             }
         }
     }
@@ -356,6 +389,7 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
 
                 val nowMs = System.currentTimeMillis()
                 lastPacketTime = nowMs
+                lastRssi = result.rssi
 
                 // YENİ: paket işleme throttle
                 if (nowMs - lastProcessTime < MIN_PROCESS_INTERVAL) return
@@ -399,10 +433,6 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
                         parsedBatteryMv?.let { lastBatteryMv = it }
                     }
 
-                    if (uiDue) {                           // DEĞİŞTİ: UI'ı seyrek güncelle
-                        lastUiUpdate = nowMs
-                        renderBatteryText()
-                    }
                 } else if (bytes.size >= 27) {
                     val rawMSB = bytes[25].toInt() and 0xFF
                     val rawLSB = bytes[26].toInt() and 0xFF
@@ -414,35 +444,42 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
                 if (temp != null && temp >= -40.0 && temp <= 85.0) {
                     last_temp = temp
                     if (temp >= ALARM_THRESHOLD) {
-    if (alarmMutedForCurrentHighTemp && nowMs >= alarmMutedUntil) {
-        alarmMutedForCurrentHighTemp = false      // erteleme süresi doldu
-    }
-    triggerAlarm(temp)
-} else if (temp < ALARM_THRESHOLD - ALARM_RESET_HYST) {
-    alarmMutedForCurrentHighTemp = false
-}
+                        if (alarmMutedForCurrentHighTemp && nowMs >= alarmMutedUntil) {
+                            alarmMutedForCurrentHighTemp = false      // erteleme süresi doldu
+                        }
+                        triggerAlarm(temp)
+                    } else if (temp < ALARM_THRESHOLD - ALARM_RESET_HYST) {
+                        alarmMutedForCurrentHighTemp = false
+                    }
 
                     val currentTime = System.currentTimeMillis()
-                    if (currentTime - lastSaveTime < SAVE_INTERVAL) return
-                    lastSaveTime = currentTime
+                    val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(currentTime))
+                    lastSampleTime = timeStr
 
-                    val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-
-                    serviceScope.launch {
-                        try {
-                            database.sensorDao().insert(
-                                SensorData(
-                                    temperature = temp,
-                                    battery = parsedBatteryPct,
-                                    batteryMv = parsedBatteryMv,
-                                    timestamp = timeStr
+                    if (currentTime - lastSaveTime >= SAVE_INTERVAL) {
+                        lastSaveTime = currentTime
+                        serviceScope.launch {
+                            try {
+                                database.sensorDao().insert(
+                                    SensorData(
+                                        temperature = temp,
+                                        battery = parsedBatteryPct,
+                                        batteryMv = parsedBatteryMv,
+                                        timestamp = timeStr
+                                    )
                                 )
-                            )
-                            Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, mV=$parsedBatteryMv, tarihSaat=$timeStr")
-                        } catch (e: Exception) {
-                            Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
+                                Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, mV=$parsedBatteryMv, tarihSaat=$timeStr")
+                            } catch (e: Exception) {
+                                Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
+                            }
                         }
                     }
+                }
+
+                if (uiDue) {                               // UI'ı seyrek güncelle (pil + RSSI)
+                    lastUiUpdate = nowMs
+                    renderBatteryText()
+                    renderMetaText()
                 }
             }
 

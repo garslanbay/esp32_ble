@@ -280,9 +280,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         val latest = sensorList.last()
                         tvLiveTemp.text = String.format("%.2f °C", latest.temperature)
-                        tvLiveMeta.text = "Saat: ${latest.timestamp}  |  Pil: ${
-                            latest.battery?.let { "%$it" } ?: "--%"
-                        } (${latest.batteryMv?.let { "$it mV" } ?: "-- mV"})"
+                        BleService.updateLiveMeta(latest.timestamp, latest.battery, latest.batteryMv)
                         updateTempColor(latest.temperature)
                         updateBatteryUi(latest.battery)
                         refreshChartUI()
@@ -363,10 +361,12 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         BleService.attachBatteryTextView(tvLiveBattery)
+        BleService.attachMetaTextView(tvLiveMeta)
     }
 
     override fun onStop() {
         BleService.detachBatteryTextView()
+        BleService.detachMetaTextView()
         super.onStop()
     }
 
