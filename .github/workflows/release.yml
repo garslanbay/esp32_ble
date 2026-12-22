@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release etiketi (ör. v1.0.0)"
-        required: true
-        default: "v1.0.0"
+        description: "Boş bırakılırsa otomatik etiket oluşturulur"
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
@@ -51,7 +51,7 @@ jobs:
           test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "Missing ANDROID_KEYSTORE_PASSWORD secret"; exit 1; }
           test -n "$ANDROID_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS secret"; exit 1; }
           test -n "$ANDROID_KEY_PASSWORD" || { echo "Missing ANDROID_KEY_PASSWORD secret"; exit 1; }
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew assembleRelease -PreleaseVersionCode="$GITHUB_RUN_NUMBER" --stacktrace
 
       - name: Locate APK
         id: apk
@@ -65,11 +65,16 @@ jobs:
       - name: Resolve tag
         id: tag
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG_NAME="${GITHUB_REF_NAME}"
           else
-            TAG_NAME="${{ inputs.tag }}"
+            TAG_NAME="$INPUT_TAG"
+            if [ -z "$TAG_NAME" ]; then
+              TAG_NAME="v$(date -u +%Y.%m.%d.%H%M%S)"
+            fi
           fi
           echo "name=$TAG_NAME" >> "$GITHUB_OUTPUT"
 

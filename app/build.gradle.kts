@@ -33,7 +33,7 @@ android {
         applicationId = "com.example.esp32_ble"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
+        versionCode = providers.gradleProperty("releaseVersionCode").orElse("1").get().toInt()
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
