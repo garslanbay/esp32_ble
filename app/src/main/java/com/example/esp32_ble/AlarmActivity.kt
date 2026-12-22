@@ -32,7 +32,7 @@ class AlarmActivity : AppCompatActivity() {
 
         setContentView(R.layout.activity_alarm)
 
-        val temp = intent.getDoubleExtra("EXTRA_TEMP", 0.0)
+        val temp = intent.getDoubleExtra(BleService.EXTRA_TEMP, 0.0)
         val tvTitle = findViewById<TextView>(R.id.tvAlarmTitle)
         val tvTemp = findViewById<TextView>(R.id.tvAlarmTemp)
         val btnDismiss = findViewById<Button>(R.id.btnDismissAlarm)
@@ -63,7 +63,7 @@ class AlarmActivity : AppCompatActivity() {
         alarmDismissed = true
 
         val stopIntent = Intent(this, BleService::class.java).apply {
-            action = "com.example.esp32_ble.ACTION_STOP_ALARM"
+            action = BleService.ACTION_STOP_ALARM
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(stopIntent)
