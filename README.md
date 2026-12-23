@@ -115,3 +115,40 @@ Kısa cevap: **Evet, gerçek cihazdan gelen veriler aynen okunmaya devam ediyor;
 - **Simülasyon da izinlere bağlı:** Servis `connectedDevice` foreground servisi olduğu için BLE izinleri (`BLUETOOTH_SCAN/CONNECT`, API 33+ `POST_NOTIFICATIONS`) verilmiş olmalı; izin yoksa `startForegroundService` çağrısı `SecurityException` ile başarısız olabilir.
 
 Bu turda hiçbir dosyayı değiştirmedim (sadece doğrulama amaçlı `grep` çalıştırdım). İstersen simülasyon kayıtlarına ayırt edici bir işaret ekleyebilirim: örn. `SensorData`'ya `isSimulated: Boolean = false` kolonu (Room `version 3 → 4` migration'ı + tabloda `(S)` etiketi/CSV'de ayrı kolon). Onay verirsen onu da yaparım.
+
+Dört isteğin hepsi uygulandı, commit + push edildi (`9fb513a`, `master2` temiz/senkron).
+
+## 1) Simülasyon verileri artık veritabanına kaydedilmiyor
+- **`BleService.kt`**: `handleSample(...)` içindeki kayıt koşulu `if (!simulated && nowMs - lastSaveTime >= SAVE_INTERVAL)` oldu → simülasyon örnekleri hiçbir zaman DB'ye yazılmaz, gerçek BLE paketleri eskisi gibi 60 sn'de bir kaydedilir. `saveToDb` parametresi ve `EXTRA_SIMULATE_SAVE` extra'sı tamamen kaldırıldı. Log: `SİMÜLASYON VERİSİ: ... - DB'ye kaydedilmez`.
+- **`activity_simulation.xml` / `SimulationActivity.kt`**: "Veritabanına kaydet" onay kutusu kaldırıldı; açıklama metni "Simülasyon verileri veritabanına kaydedilmez." olarak güncellendi.
+- Simülasyon yine canlı ekranı (pil/meta/RSSI), alarmı (ses + titreşim + bildirim + `AlarmActivity`) ve otomatik modu çalıştırır; sadece grafik/tablo/CSV'yi etkilemez.
+
+## 2) Simülasyon değerleri artık hatırlanıyor
+- **`AppPrefs.kt`**: `sim_temp` (Float, varsayılan 38.5), `sim_battery_pct` (90), `sim_battery_mv` (4100) anahtarları + get/set fonksiyonları eklendi.
+- **`SimulationActivity.kt`**: alanlar `onCreate`'de prefs'ten dolduruluyor, `onPause()`'da `saveInputs()` ile (sadece geçerli değerler) kaydediliyor. Sayfadan çıkıp tekrar girdiğinde en son girdiğin değerler gelir (örn. 41.2 / 75 / 3900). Layout'taki sabit `android:text` varsayılanları kaldırıldı (sadece hint kaldı, ilk açılışta prefs varsayılanları yüklenir).
+- Bonus: "ALARM TESTİ" ve "NORMAL DEĞER" butonları da artık sabit 90%/4100 mV yerine ekrandaki pil alanlarını kullanıyor (`readBatteryPct()/readBatteryMv()`).
+
+## 3) Ayarlar'daki tablo limiti kaldırıldı
+- **`SettingsActivity.kt` + `activity_settings.xml`**: Spinner, limit listesi ve `data_limit` kaydı silindi; sayfa artık sadece **alarm eşiği** ayarı (kaydet → doğrulama → toast → finish). ScrollView sarmalayıcısı da gerekmediği için sade `LinearLayout`'a dönüldü.
+- **`MainActivity.kt`**: iki yerdeki `sharedPrefs.getInt("data_limit", 50)` → `AppPrefs.getDataLimit(this)` (varsayılan 50; kullanıcıda eski kayıtlı bir değer varsa o korunur). Kullanılmayan `Context` import'u kaldırıldı. `AppPrefs.setDataLimit` ölü kod olduğu için silindi (`getDataLimit` duruyor).
+
+## 4) Butonlar ekranın üstüne taşındı
+- **`activity_main.xml`**: **SİMÜLASYON** ve **AYARLAR** butonları, en alttaki (Excel butonunun altındaki) konumdan alınıp **başlığın hemen altına**, canlı sıcaklık panelinin üstüne taşındı (yan yana, eşit genişlikte, 8dp alt boşluk). Alt kısımda artık sadece "VERİLERİ EXCEL'E AKTAR" butonu var.
+
+**README.md** de bu değişikliklere göre güncellendi (simülasyon DB'ye yazmaz / değerleri hatırlar, Ayarlar sadece eşik, `AppPrefs` içeriği).
+
+## Doğrulama
+- 4 XML dosyası `xmllint --noout` → **OK**.
+- Tüm `.kt` dosyalarında parantez/süslü parantez denge kontrolü → **0 fark**.
+- Kalan referans kontrolü: `spinnerLimit`, `cbSimSave`, `EXTRA_SIMULATE_SAVE`, `saveToDb` için grep → sadece `AppPrefs.KEY_DATA_LIMIT` kaldı (bilinçli).
+- Derleme bu ortamda yapılamıyor (JDK 25 + Android SDK yok); CI/JDK 17 ile doğrulanacak.
+- Commit: `9fb513a Keep simulation values, stop saving simulation to DB, drop data limit setting` → push edildi, `git status -sb` → `## master2...origin/master2`.
+
+Küçük not: Eski sürümde simülasyonla DB'ye yazılmış kayıtlar (varsa) tabloda/grafikte durmaya devam eder; sadece bundan sonraki simülasyonlar kaydedilmez.
+
+## Yükselme eğiliminde alarm erken tekrar çalar
+- **`BleService.kt`**: `ALARM_TREND_RISE = 0.2` (°C) sabiti ve `alarmMutedAtTemp` alanı eklendi. Alarm susturulduğunda (`stopAlarm()`) o andaki `last_temp` değeri `alarmMutedAtTemp` olarak saklanır.
+- **`handleSample()`**: Sıcaklık eşik üstündeyken ve alarm susturulmuşken, yeni sıcaklık susturulduğu andaki değerden en az `0.2 °C` yüksekse 5 dakikalık `ALARM_SNOOZE_MS` ertelemesi beklenmeden alarm tekrar tetiklenir (log: `SICAKLIK YÜKSELİYOR: ... °C -> ... °C, erteleme beklemeden alarm tekrar çalınıyor`).
+- Gerçek BLE verisinde bu kontrol **bir sonraki DB kayıt anında** yapılır (`saveDue` = `SAVE_INTERVAL`, 60 sn); simülasyon örnekleri DB'ye kaydedilmediği için (`simulated = true`) anında değerlendirilir.
+- Sıcaklık yükselmiyorsa eski davranış korunur: 5 dk sonra tekrar alarm; sıcaklık `eşik - 1 °C` altına inerse (`ALARM_RESET_HYST`) susturma kilidi sıfırlanır.
+- `triggerAlarm()`, `resetAlarmState()` ve eşik altına inişte `alarmMutedAtTemp = null` yapılır; simülasyondaki "ALARMI SUSTUR / SIFIRLA" akışı da bu referansı temizler.

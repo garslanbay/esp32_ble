@@ -58,7 +58,9 @@ class BleService : Service() {
 
 private val ALARM_SNOOZE_MS = 5 * 60_000L      // 5 dk sonra tekrar alarm
 private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince sıfırla
+private val ALARM_TREND_RISE = 0.2             // YENİ: susturulan sıcaklığa göre yükselme eşiği (°C)
 @Volatile private var alarmMutedUntil = 0L
+@Volatile private var alarmMutedAtTemp: Double? = null   // YENİ: alarmın susturulduğu andaki sıcaklık
 
     var last_temp = 0.0
     private lateinit var database: AppDatabase
@@ -224,6 +226,7 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
     private fun triggerAlarm(temp: Double) {
         if (alarmActive || alarmMutedForCurrentHighTemp) return
         alarmActive = true
+        alarmMutedAtTemp = null
         Log.w("MY_BLE_TAG", "SICAKLIK ALARMI: $temp °C")
 
         try {                                              // YENİ: alarm için kısa WakeLock
@@ -281,8 +284,9 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
 
     private fun stopAlarm() {
         alarmActive = false
-    alarmMutedForCurrentHighTemp = true
-    alarmMutedUntil = System.currentTimeMillis() + ALARM_SNOOZE_MS
+        alarmMutedForCurrentHighTemp = true
+        alarmMutedUntil = System.currentTimeMillis() + ALARM_SNOOZE_MS
+        alarmMutedAtTemp = last_temp     // YENİ: yükselme eğilimi bu sıcaklığa göre ölçülür
         try {
             ringtone?.stop()
         } catch (_: Exception) {
@@ -312,6 +316,7 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         stopAlarm()
         alarmMutedForCurrentHighTemp = false
         alarmMutedUntil = 0L
+        alarmMutedAtTemp = null
         Log.i("MY_BLE_TAG", "Alarm durumu sıfırlandı (erteleme kilidi kaldırıldı).")
     }
 
@@ -354,20 +359,39 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         batteryMv?.let { lastBatteryMv = it }
 
         last_temp = temp
+        val saveDue = !simulated && nowMs - lastSaveTime >= SAVE_INTERVAL
         if (temp >= threshold) {
             if (alarmMutedForCurrentHighTemp && nowMs >= alarmMutedUntil) {
                 alarmMutedForCurrentHighTemp = false      // erteleme süresi doldu
+                alarmMutedAtTemp = null
+            }
+            // YENİ: susturulduğu sıcaklığa göre en az 0.2 °C yükselme varsa 5 dk ertelemeyi
+            // beklemeden, gerçek veride bir sonraki DB kaydı anında alarmı tekrar çal
+            val mutedAt = alarmMutedAtTemp
+            if (alarmMutedForCurrentHighTemp &&
+                (simulated || saveDue) &&
+                mutedAt != null &&
+                temp >= mutedAt + ALARM_TREND_RISE
+            ) {
+                Log.w(
+                    "MY_BLE_TAG",
+                    "SICAKLIK YÜKSELİYOR: $mutedAt °C -> $temp °C, erteleme beklemeden alarm tekrar çalınıyor"
+                )
+                alarmMutedForCurrentHighTemp = false
+                alarmMutedUntil = 0L
+                alarmMutedAtTemp = null
             }
             triggerAlarm(temp)
         } else if (temp < threshold - ALARM_RESET_HYST) {
             alarmMutedForCurrentHighTemp = false
+            alarmMutedAtTemp = null
         }
 
         val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(nowMs))
         lastSampleTime = timeStr
 
         // DEĞİŞTİ: simülasyon verileri veritabanına kaydedilmez, gerçek veri SAVE_INTERVAL ile kaydedilir
-        if (!simulated && nowMs - lastSaveTime >= SAVE_INTERVAL) {
+        if (saveDue) {
             lastSaveTime = nowMs
             serviceScope.launch {
                 try {

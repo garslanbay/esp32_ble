@@ -2,7 +2,7 @@
 
 ## Çalışma Tarzı (her görevde uygula)
 - **Her zaman bütün kodu incele:** Bir göreve başlamadan önce tüm ilgili kaynağı oku:
-  `app/src/main/java/com/example/esp32_ble/` altındaki tüm Kotlin dosyaları (`BleService.kt`, `MainActivity.kt`, `AlarmActivity.kt`, `SettingsActivity.kt`, `SensorData.kt`, `SensorDao.kt`, `AppDatabase.kt`), `app/src/main/AndroidManifest.xml`, `app/src/main/res/layout/*.xml`, `app/build.gradle.kts`, `gradle/libs.versions.toml`, `.github/workflows/*.y*ml` ve `README.md`. Değişiklikten önce mevcut akışı, yan etkileri ve tutarlılığı doğrula.
+  `app/src/main/java/com/example/esp32_ble/` altındaki tüm Kotlin dosyaları (`BleService.kt`, `MainActivity.kt`, `AlarmActivity.kt`, `SettingsActivity.kt`, `SimulationActivity.kt`, `AppPrefs.kt`, `SensorData.kt`, `SensorDao.kt`, `AppDatabase.kt`), `app/src/main/AndroidManifest.xml`, `app/src/main/res/layout/*.xml`, `app/build.gradle.kts`, `gradle/libs.versions.toml`, `.github/workflows/*.y*ml` ve `README.md`. Değişiklikten önce mevcut akışı, yan etkileri ve tutarlılığı doğrula.
 - **Değişiklik sonrası doğrula:** Düzenlenen bölümleri tekrar oku, blok/parantez bütünlüğünü kontrol et, XML dosyalarını `xmllint --noout` ile doğrula. Mümkünse `./gradlew assembleDebug` çalıştır; Android SDK/JDK 17 yoksa derlemenin yapılamadığını açıkça belirt.
 - **Sormadan kaydet ve gönder:** Değişiklikleri kullanıcıya onay sormadan commit'le ve GitHub'a push'la: `git add -A`, açıklayıcı commit, `git push origin master2`. Onay/izin sorma. Push sonrası durumu doğrula (`git status -sb`).
 - **Commit mesajları:** İngilizce, kısa ve açıklayıcı; mevcut geçmişle uyumlu.
@@ -11,14 +11,13 @@
 ## Proje Özeti
 - Android/Kotlin uygulaması: AGP 8.13.0, Kotlin 2.2.10, KSP 2.2.10-2.0.2, Gradle 8.13, JDK 17, compileSdk/targetSdk 36, minSdk 24. XML layout + ViewBinding yok (findViewById), Room 2.8.5, MPAndroidChart v3.1.0. Paket: `com.example.esp32_ble`.
 - BLE tarafı yalnızca **central/scanner** rolünde: uygulama advertising yapmaz, GATT bağlantısı kurmaz, characteristic'e veri göndermez. `BleService` reklam paketlerini (`manufacturer data 0x0059` ve `0xFFFF` filtreleri) `SCAN_MODE_LOW_POWER` ile pasif dinler.
-- Veri akışı: reklam paketi → `BleService.onScanResult` → ayrıştırma (sıcaklık `manufacturerData[0..1]` LSB/MSB /100 °C, pil % `[2]`, pil mV `[3..4]`) → Room kaydı 60 sn'de bir (`SAVE_INTERVAL`), UI güncellemesi 5 sn throttle (`UI_UPDATE_INTERVAL`), sıcaklık eşiği aşımında alarm (ses + titreşim + bildirim + `AlarmActivity`).
+- Veri akışı: reklam paketi → `BleService.onScanResult` → ayrıştırma (sıcaklık `manufacturerData[0..1]` LSB/MSB /100 °C, pil % `[2]`, pil mV `[3..4]`) → `handleSample(temp, batteryPct, batteryMv, simulated)` → kullanıcı tanımlı eşik (`AppPrefs.getAlarmThreshold`, varsayılan 38.0 °C) aşımında alarm (ses + titreşim + bildirim + `AlarmActivity`), Room kaydı 60 sn'de bir (`SAVE_INTERVAL`), UI güncellemesi 5 sn throttle (`UI_UPDATE_INTERVAL`). Alarm susturulursa 5 dk (`ALARM_SNOOZE_MS`) sonra tekrar çalar; susturulan sıcaklığa göre ≥ 0.2 °C yükselme (`ALARM_TREND_RISE`) varsa erteleme beklenmeden bir sonraki kayıt anında tekrar çalar.
+- Simülasyon: `SimulationActivity` → `ACTION_SIMULATE` intent'i → `BleService.handleSimulatedSample()` → `handleSample(..., simulated = true)`; simülasyon örnekleri DB'ye kaydedilmez, UI anında yenilenir. `ACTION_RESET_ALARM` alarm + erteleme kilidini sıfırlar.
 - Foreground service: `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE`; `startWatchdog()` 60 sn'de bir taramayı denetler, 5 dk paket gelmezse `restartBleScan()`.
 - Canlı UI deseni: `BleService.companion` içindeki `WeakReference<TextView>` + `mainHandler` ile `attach/detach...TextView()` fonksiyonları; `MainActivity.onStart/onStop` bağlar/ayırır. Canlı alanlar: pil (`tvLiveBattery`), meta satırı (`tvLiveMeta`: `Saat ... | Pil % (mV) | RSSI ... dBm`).
 - İzinler: `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `ACCESS_FINE_LOCATION`, API 33+ `POST_NOTIFICATIONS`; `MainActivity.checkPermissions()` sonrası `startBleService()`.
 
 ## Bilinen Açık Konular (kullanıcı isterse düzelt)
-- `AlarmActivity` `AndroidManifest.xml`'de tanımlı değil (alarm ekranı açılmaz; ses/titreşim/bildirim çalışır).
-- `ALARM_THRESHOLD = 30.0` iken bildirim metinlerinde 38.0 °C yazıyor.
 - `exportDataToExcel()` scoped storage nedeniyle Android 11+ cihazlarda başarısız olur; hazır SAF launcher (`createCsvFileLauncher` + `writeCsvDataToUri`) kullanılmıyor.
-- `SettingsActivity`'ye giden Intent yok; `loadFilteredData()` kullanılmıyor; `getAllData()` limitsiz.
-- `BleService.onStartCommand` içinde `ACTION_STOP_ALARM` dalı erken dönüp `startBleScan()`/`startWatchdog()` başlatmıyor (servis ölüyken tetiklenirse boşta foreground servis kalır).
+- `MainActivity.loadFilteredData()` kullanılmıyor; `getAllData()` limitsiz (tüm geçmişi çekiyor).
+- `AlarmActivity`, `SettingsActivity`, `SimulationActivity` manifestte kayıtlı; alarm eşiği `AppPrefs` üzerinden kullanıcı tanımlı (varsayılan 38.0 °C).
