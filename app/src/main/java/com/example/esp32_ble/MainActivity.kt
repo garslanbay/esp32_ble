@@ -79,11 +79,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateTempColor(temp: Double) {
+        val threshold = AppPrefs.getAlarmThreshold(this)   // DEĞİŞTİ: sabit yerine kullanıcı eşiği
         val hexColor = when {
-            temp < 36.0 -> "#63B3ED"
-            temp < 37.5 -> "#4FD1C5"
-            temp < 38.0 -> "#F6AD55"
-            else -> "#F56565"
+            temp >= threshold -> "#F56565"
+            temp >= threshold - 0.5 -> "#F6AD55"
+            temp >= threshold - 2.0 -> "#4FD1C5"
+            else -> "#63B3ED"
         }
         tvLiveTemp.setTextColor(Color.parseColor(hexColor))
     }
@@ -197,6 +198,14 @@ class MainActivity : AppCompatActivity() {
             exportDataToExcel()
         }
 
+        // YENİ: Ayarlar ve Simülasyon sayfalarına geçiş
+        findViewById<Button>(R.id.btnSettings).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+        findViewById<Button>(R.id.btnSimulation).setOnClickListener {
+            startActivity(Intent(this, SimulationActivity::class.java))
+        }
+
         setupChart()
         observeDatabase()
         checkPermissions()
@@ -252,9 +261,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupChart() {
         val yAxis = lineChart.axisLeft
+        val threshold = AppPrefs.getAlarmThreshold(this)
         lineChart.apply {
             yAxis.axisMinimum = 15f
-            yAxis.axisMaximum = 40f
+            // DEĞİŞTİ: kullanıcı eşiği 40 °C üzerindeyse grafik ekseni de genişlesin
+            yAxis.axisMaximum = maxOf(40f, threshold.toFloat() + 2f)
             description.isEnabled = false
             setNoDataText("Veri bekleniyor...")
             xAxis.setDrawGridLines(false)
@@ -362,6 +373,11 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         BleService.attachBatteryTextView(tvLiveBattery)
         BleService.attachMetaTextView(tvLiveMeta)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        setupChart()   // Ayarlar'dan dönünce değişen alarm eşiği grafik eksenine yansısın
     }
 
     override fun onStop() {

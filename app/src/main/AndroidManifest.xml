@@ -40,6 +40,9 @@
             android:name=".SettingsActivity"
             android:exported="false" />
         <activity
+            android:name=".SimulationActivity"
+            android:exported="false" />
+        <activity
             android:name=".AlarmActivity"
             android:exported="false"
             android:excludeFromRecents="true"

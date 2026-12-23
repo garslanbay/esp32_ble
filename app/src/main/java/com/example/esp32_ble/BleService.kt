@@ -52,7 +52,9 @@ class BleService : Service() {
     private val NO_PACKET_RESTART_MS = 5 * 60_000L        // DEĞİŞTİ: 60 sn -> 5 dk
     private val MIN_PROCESS_INTERVAL = 2_000L             // YENİ: paket işleme sınırı
     private val UI_UPDATE_INTERVAL = 5_000L               // YENİ: UI güncelleme sınırı
-    private val ALARM_THRESHOLD = 30.0
+    // Kullanıcı tanımlı alarm eşiği (Ayarlar ekranından değiştirilir)
+    private val alarmThreshold: Double
+        get() = AppPrefs.getAlarmThreshold(this)
 
 private val ALARM_SNOOZE_MS = 5 * 60_000L      // 5 dk sonra tekrar alarm
 private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince sıfırla
@@ -83,7 +85,13 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
 
     companion object {
         const val ACTION_STOP_ALARM = "com.example.esp32_ble.ACTION_STOP_ALARM"
+        const val ACTION_RESET_ALARM = "com.example.esp32_ble.ACTION_RESET_ALARM"   // YENİ: alarm + erteleme sıfırla
+        const val ACTION_SIMULATE = "com.example.esp32_ble.ACTION_SIMULATE"         // YENİ: sahte ölçüm
         const val EXTRA_TEMP = "EXTRA_TEMP"
+        const val EXTRA_BATTERY_PCT = "EXTRA_BATTERY_PCT"
+        const val EXTRA_BATTERY_MV = "EXTRA_BATTERY_MV"
+        const val EXTRA_RSSI = "EXTRA_RSSI"
+        const val EXTRA_SIMULATE_SAVE = "EXTRA_SIMULATE_SAVE"
         private const val ALARM_NOTIFICATION_ID = 2
 
         private var batteryTextViewRef: WeakReference<TextView>? = null
@@ -187,11 +195,7 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("MY_BLE_TAG", ">>> BleService onStartCommand() TETİKLENDİ <<<")
 
-        if (intent?.action == ACTION_STOP_ALARM) {
-            stopAlarm()
-            return START_STICKY
-        }
-
+        // DEĞİŞTİ: startForegroundService ile gelen her niyette önce foreground bildirimi şart
         try {
             val notification = createNotification()
             startFg(notification)                          // DEĞİŞTİ
@@ -199,6 +203,12 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
             Log.e("MY_BLE_TAG", "startForeground HATA: ${e.message}", e)
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        when (intent?.action) {
+            ACTION_STOP_ALARM -> stopAlarm()
+            ACTION_RESET_ALARM -> resetAlarmState()          // YENİ: alarm + erteleme sıfırla
+            ACTION_SIMULATE -> handleSimulatedSample(intent) // YENİ: sahte ölçüm
         }
 
         if (KEEP_CPU_AWAKE && wakeLock?.isHeld != true) {
@@ -298,9 +308,98 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         Log.i("MY_BLE_TAG", "Alarm durduruldu.")
     }
 
+    // YENİ: alarmı durdurup erteleme (snooze) kilidini de kaldırır (simülasyon testleri için)
+    private fun resetAlarmState() {
+        stopAlarm()
+        alarmMutedForCurrentHighTemp = false
+        alarmMutedUntil = 0L
+        Log.i("MY_BLE_TAG", "Alarm durumu sıfırlandı (erteleme kilidi kaldırıldı).")
+    }
+
+    // YENİ: Simülasyon ekranından gelen sahte ölçümü gerçek veri akışına sokar
+    private fun handleSimulatedSample(intent: Intent) {
+        val temp = intent.getDoubleExtra(EXTRA_TEMP, Double.NaN)
+        if (temp.isNaN()) {
+            Log.w("MY_BLE_TAG", "Simülasyon: sıcaklık verisi yok, atlandı")
+            return
+        }
+        val batteryPct = intent.getIntExtra(EXTRA_BATTERY_PCT, -1).takeIf { it in 0..100 }
+        val batteryMv = intent.getIntExtra(EXTRA_BATTERY_MV, -1).takeIf { it in 1500..4500 }
+        val rssi = intent.getIntExtra(EXTRA_RSSI, 0).takeIf { it != 0 }
+        val saveToDb = intent.getBooleanExtra(EXTRA_SIMULATE_SAVE, true)
+
+        rssi?.let { lastRssi = it }
+        Log.i(
+            "MY_BLE_TAG",
+            "SİMÜLASYON VERİSİ: $temp °C, pil=${batteryPct ?: "--"}% " +
+                "(${batteryMv ?: "--"} mV), kaydet=$saveToDb"
+        )
+        handleSample(temp, batteryPct, batteryMv, simulated = true, saveToDb = saveToDb)
+    }
+
+    // YENİ: BLE paketlerinden ve simülasyondan gelen örnekleri ortak işler
+    private fun handleSample(
+        temp: Double,
+        batteryPct: Int?,
+        batteryMv: Int?,
+        simulated: Boolean,
+        saveToDb: Boolean = true
+    ) {
+        if (temp < -40.0 || temp > 85.0) {
+            Log.w("MY_BLE_TAG", "Geçersiz sıcaklık atlandı: $temp")
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val threshold = alarmThreshold                 // kullanıcı tanımlı eşik
+
+        batteryPct?.let { lastBatteryPct = it }
+        batteryMv?.let { lastBatteryMv = it }
+
+        last_temp = temp
+        if (temp >= threshold) {
+            if (alarmMutedForCurrentHighTemp && nowMs >= alarmMutedUntil) {
+                alarmMutedForCurrentHighTemp = false      // erteleme süresi doldu
+            }
+            triggerAlarm(temp)
+        } else if (temp < threshold - ALARM_RESET_HYST) {
+            alarmMutedForCurrentHighTemp = false
+        }
+
+        val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(nowMs))
+        lastSampleTime = timeStr
+
+        // Simülasyon verisi beklemeden kaydedilir, gerçek veri SAVE_INTERVAL ile sınırlanır
+        if (saveToDb && (simulated || nowMs - lastSaveTime >= SAVE_INTERVAL)) {
+            lastSaveTime = nowMs
+            serviceScope.launch {
+                try {
+                    database.sensorDao().insert(
+                        SensorData(
+                            temperature = temp,
+                            battery = batteryPct,
+                            batteryMv = batteryMv,
+                            timestamp = timeStr
+                        )
+                    )
+                    Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, mV=$batteryMv, tarihSaat=$timeStr")
+                } catch (e: Exception) {
+                    Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
+                }
+            }
+        }
+
+        if (simulated) {                               // simülasyonda UI anında yenilensin
+            lastUiUpdate = nowMs
+            renderBatteryText()
+            renderMetaText()
+        }
+    }
+
     private fun showAlarmFullScreenNotification(temp: Double) {
         val channelId = "ble_alarm_channel"
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val threshold = alarmThreshold                 // DEĞİŞTİ: sabit 38.0 yerine kullanıcı eşiği
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -308,7 +407,11 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
                 "Yüksek Sıcaklık Alarmı",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "38.0 °C üzeri sıcaklık alarmı"
+                description = String.format(
+                    Locale.getDefault(),
+                    "%.1f °C üzeri sıcaklık alarmı",
+                    threshold
+                )
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             manager.createNotificationChannel(channel)
@@ -341,7 +444,9 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
 
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("YÜKSEK SICAKLIK ALARMI")
-            .setContentText(String.format(Locale.getDefault(), "%.2f °C", temp))
+            .setContentText(
+                String.format(Locale.getDefault(), "%.2f °C (Eşik: %.1f °C)", temp, threshold)
+            )
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -441,39 +546,9 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
                 }
 
                 val temp: Double? = parsedTemp
-                if (temp != null && temp >= -40.0 && temp <= 85.0) {
-                    last_temp = temp
-                    if (temp >= ALARM_THRESHOLD) {
-                        if (alarmMutedForCurrentHighTemp && nowMs >= alarmMutedUntil) {
-                            alarmMutedForCurrentHighTemp = false      // erteleme süresi doldu
-                        }
-                        triggerAlarm(temp)
-                    } else if (temp < ALARM_THRESHOLD - ALARM_RESET_HYST) {
-                        alarmMutedForCurrentHighTemp = false
-                    }
-
-                    val currentTime = System.currentTimeMillis()
-                    val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(currentTime))
-                    lastSampleTime = timeStr
-
-                    if (currentTime - lastSaveTime >= SAVE_INTERVAL) {
-                        lastSaveTime = currentTime
-                        serviceScope.launch {
-                            try {
-                                database.sensorDao().insert(
-                                    SensorData(
-                                        temperature = temp,
-                                        battery = parsedBatteryPct,
-                                        batteryMv = parsedBatteryMv,
-                                        timestamp = timeStr
-                                    )
-                                )
-                                Log.i("MY_BLE_TAG", "DB KAYIT: $temp °C, mV=$parsedBatteryMv, tarihSaat=$timeStr")
-                            } catch (e: Exception) {
-                                Log.e("MY_BLE_TAG", "DB kayıt hatası: ${e.message}", e)
-                            }
-                        }
-                    }
+                if (temp != null) {
+                    // DEĞİŞTİ: doğrulama, alarm ve DB kaydı handleSample() içinde (simülasyonla ortak)
+                    handleSample(temp, parsedBatteryPct, parsedBatteryMv, simulated = false)
                 }
 
                 if (uiDue) {                               // UI'ı seyrek güncelle (pil + RSSI)

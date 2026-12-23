@@ -9,10 +9,12 @@ ESP32 veya uyumlu BLE sensöründen sıcaklık ve pil bilgilerini alıp Android 
 - Ölçümleri yerel Room veritabanına kaydetme
 - Sıcaklık geçmişini grafik ve pil ölçümlerini tablo olarak görüntüleme
 - Sıcaklık, pil yüzdesi ve mV değerlerini CSV olarak dışa aktarma
+- Ayarlar ekranından kullanıcı tanımlı alarm eşiği (varsayılan 38.0 °C, 0-85 °C arası)
 - Sıcaklık eşiği aşıldığında sesli, titreşimli ve ekran alarmı
+- Simülasyon ekranı: BLE cihazı olmadan sahte ölçüm göndererek alarm/kayıt/grafik akışını test etme
 - Arka planda tarama için foreground service ve tarama watchdog'u
 
-> BLE cihaz adresi ve alarm eşiği şu anda `BleService.kt` içinde tanımlıdır. Sensörünüz farklı bir BLE veri biçimi veya adres kullanıyorsa tarama/ayrıştırma kodunu buna göre güncelleyin.
+> BLE cihaz adresi `BleService.kt` içinde tanımlıdır. Alarm eşiği Ayarlar ekranından değiştirilir ve `AppPrefs` (SharedPreferences) içinde saklanır. Sensörünüz farklı bir BLE veri biçimi veya adres kullanıyorsa tarama/ayrıştırma kodunu buna göre güncelleyin.
 
 ## Teknoloji ve gereksinimler
 
@@ -27,9 +29,11 @@ ESP32 veya uyumlu BLE sensöründen sıcaklık ve pil bilgilerini alıp Android 
 | Dosya | Sorumluluk |
 |---|---|
 | `MainActivity.kt` | Ana ekran, sıcaklık grafiği, geçmiş tablosu, izinler ve CSV dışa aktarma |
-| `BleService.kt` | BLE tarama, veri ayrıştırma, arka plan servisi, veritabanı kayıtları ve alarm |
+| `BleService.kt` | BLE tarama, veri ayrıştırma, arka plan servisi, veritabanı kayıtları, alarm ve simülasyon örnekleri |
 | `AlarmActivity.kt` | Ekran kilitliyken açılan sıcaklık alarmı |
-| `SettingsActivity.kt` | Geçmiş tablosunda gösterilecek kayıt sayısı |
+| `SettingsActivity.kt` | Alarm eşiği ve geçmiş tablosunda gösterilecek kayıt sayısı ayarları |
+| `SimulationActivity.kt` | BLE cihazı olmadan sahte ölçüm gönderen test/simülasyon ekranı |
+| `AppPrefs.kt` | SharedPreferences tabanlı kullanıcı ayarları (alarm eşiği, veri limiti) |
 | `SensorData.kt` | Room sensör ölçümü modeli |
 | `SensorDao.kt` | Ölçüm ekleme ve geçmiş verileri sorgulama |
 | `AppDatabase.kt` | Room veritabanı kurulumu |
