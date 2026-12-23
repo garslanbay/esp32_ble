@@ -31,7 +31,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="12dp"
-            android:text="BLE cihazı olmadan sahte ölçüm gönderir; alarm, bildirim, ses/titreşim, kayıt ve grafik akışını test eder." />
+            android:text="BLE cihazı olmadan sahte ölçüm gönderir; alarm, bildirim, ses/titreşim ve canlı ekran akışını test eder. Simülasyon verileri veritabanına kaydedilmez." />
 
         <TextView
             android:layout_width="wrap_content"
@@ -46,8 +46,7 @@
             android:layout_marginBottom="12dp"
             android:hint="38.5"
             android:inputType="numberDecimal|numberSigned"
-            android:padding="12dp"
-            android:text="38.5" />
+            android:padding="12dp" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -62,8 +61,7 @@
             android:layout_marginBottom="12dp"
             android:hint="90"
             android:inputType="number"
-            android:padding="12dp"
-            android:text="90" />
+            android:padding="12dp" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -78,16 +76,7 @@
             android:layout_marginBottom="8dp"
             android:hint="4100"
             android:inputType="number"
-            android:padding="12dp"
-            android:text="4100" />
-
-        <CheckBox
-            android:id="@+id/cbSimSave"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:checked="true"
-            android:text="Veritabanına kaydet (grafik/tablo)" />
+            android:padding="12dp" />
 
         <Button
             android:id="@+id/btnSimSend"

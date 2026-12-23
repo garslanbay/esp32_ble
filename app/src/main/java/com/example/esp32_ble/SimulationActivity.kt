@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
@@ -20,7 +19,6 @@ class SimulationActivity : AppCompatActivity() {
     private lateinit var etSimTemp: EditText
     private lateinit var etSimBatteryPct: EditText
     private lateinit var etSimBatteryMv: EditText
-    private lateinit var cbSimSave: CheckBox
     private lateinit var btnSimAuto: Button
 
     private val handler = Handler(Looper.getMainLooper())
@@ -50,8 +48,12 @@ class SimulationActivity : AppCompatActivity() {
         etSimTemp = findViewById(R.id.etSimTemp)
         etSimBatteryPct = findViewById(R.id.etSimBatteryPct)
         etSimBatteryMv = findViewById(R.id.etSimBatteryMv)
-        cbSimSave = findViewById(R.id.cbSimSave)
         btnSimAuto = findViewById(R.id.btnSimAuto)
+
+        // YENİ: son girilen değerleri geri yükle (sayfadan çıkıp girinince korunur)
+        etSimTemp.setText(String.format(Locale.getDefault(), "%.1f", AppPrefs.getSimTemp(this)))
+        etSimBatteryPct.setText(AppPrefs.getSimBatteryPct(this).toString())
+        etSimBatteryMv.setText(AppPrefs.getSimBatteryMv(this).toString())
 
         findViewById<Button>(R.id.btnSimSend).setOnClickListener {
             val temp = etSimTemp.text.toString().trim().replace(',', '.').toDoubleOrNull()
@@ -59,9 +61,8 @@ class SimulationActivity : AppCompatActivity() {
                 Toast.makeText(this, "Geçerli bir sıcaklık girin!", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val pct = etSimBatteryPct.text.toString().trim().toIntOrNull()?.coerceIn(0, 100)
-            val mv = etSimBatteryMv.text.toString().trim().toIntOrNull()
-                ?.takeIf { it in 1500..4500 }
+            val pct = readBatteryPct()
+            val mv = readBatteryMv()
             sendSample(temp, pct, mv, SIMULATED_RSSI)
             Toast.makeText(this, "Gönderildi: $temp °C", Toast.LENGTH_SHORT).show()
         }
@@ -71,7 +72,7 @@ class SimulationActivity : AppCompatActivity() {
             val temp = threshold + 2.0
             // Önceki erteleme (snooze) kilidi varsa kaldır ki alarm yeniden tetiklensin
             sendServiceAction(BleService.ACTION_RESET_ALARM)
-            sendSample(temp, 90, 4100, SIMULATED_RSSI)
+            sendSample(temp, readBatteryPct(), readBatteryMv(), SIMULATED_RSSI)
             Toast.makeText(
                 this,
                 String.format(Locale.getDefault(), "Alarm testi gönderildi: %.2f °C", temp),
@@ -82,7 +83,7 @@ class SimulationActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSimNormal).setOnClickListener {
             val threshold = AppPrefs.getAlarmThreshold(this)
             val temp = threshold - 3.0
-            sendSample(temp, 90, 4100, SIMULATED_RSSI)
+            sendSample(temp, readBatteryPct(), readBatteryMv(), SIMULATED_RSSI)
             Toast.makeText(
                 this,
                 String.format(Locale.getDefault(), "Normal değer gönderildi: %.2f °C", temp),
@@ -111,6 +112,26 @@ class SimulationActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshThresholdText()
+    }
+
+    override fun onPause() {
+        saveInputs()
+        super.onPause()
+    }
+
+    private fun readBatteryPct(): Int? =
+        etSimBatteryPct.text.toString().trim().toIntOrNull()?.coerceIn(0, 100)
+
+    private fun readBatteryMv(): Int? =
+        etSimBatteryMv.text.toString().trim().toIntOrNull()?.takeIf { it in 1500..4500 }
+
+    // Girilen değerleri hafızaya al (geçerli olanları)
+    private fun saveInputs() {
+        etSimTemp.text.toString().trim().replace(',', '.').toDoubleOrNull()?.let {
+            AppPrefs.setSimTemp(this, it)
+        }
+        readBatteryPct()?.let { AppPrefs.setSimBatteryPct(this, it) }
+        readBatteryMv()?.let { AppPrefs.setSimBatteryMv(this, it) }
     }
 
     override fun onStop() {
@@ -147,7 +168,6 @@ class SimulationActivity : AppCompatActivity() {
             pct?.let { putExtra(BleService.EXTRA_BATTERY_PCT, it) }
             mv?.let { putExtra(BleService.EXTRA_BATTERY_MV, it) }
             putExtra(BleService.EXTRA_RSSI, rssi)
-            putExtra(BleService.EXTRA_SIMULATE_SAVE, cbSimSave.isChecked)
         }
         startServiceIntent(intent)
     }

@@ -91,7 +91,6 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         const val EXTRA_BATTERY_PCT = "EXTRA_BATTERY_PCT"
         const val EXTRA_BATTERY_MV = "EXTRA_BATTERY_MV"
         const val EXTRA_RSSI = "EXTRA_RSSI"
-        const val EXTRA_SIMULATE_SAVE = "EXTRA_SIMULATE_SAVE"
         private const val ALARM_NOTIFICATION_ID = 2
 
         private var batteryTextViewRef: WeakReference<TextView>? = null
@@ -326,15 +325,14 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         val batteryPct = intent.getIntExtra(EXTRA_BATTERY_PCT, -1).takeIf { it in 0..100 }
         val batteryMv = intent.getIntExtra(EXTRA_BATTERY_MV, -1).takeIf { it in 1500..4500 }
         val rssi = intent.getIntExtra(EXTRA_RSSI, 0).takeIf { it != 0 }
-        val saveToDb = intent.getBooleanExtra(EXTRA_SIMULATE_SAVE, true)
 
         rssi?.let { lastRssi = it }
         Log.i(
             "MY_BLE_TAG",
             "SİMÜLASYON VERİSİ: $temp °C, pil=${batteryPct ?: "--"}% " +
-                "(${batteryMv ?: "--"} mV), kaydet=$saveToDb"
+                "(${batteryMv ?: "--"} mV) - DB'ye kaydedilmez"
         )
-        handleSample(temp, batteryPct, batteryMv, simulated = true, saveToDb = saveToDb)
+        handleSample(temp, batteryPct, batteryMv, simulated = true)
     }
 
     // YENİ: BLE paketlerinden ve simülasyondan gelen örnekleri ortak işler
@@ -342,8 +340,7 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         temp: Double,
         batteryPct: Int?,
         batteryMv: Int?,
-        simulated: Boolean,
-        saveToDb: Boolean = true
+        simulated: Boolean
     ) {
         if (temp < -40.0 || temp > 85.0) {
             Log.w("MY_BLE_TAG", "Geçersiz sıcaklık atlandı: $temp")
@@ -369,8 +366,8 @@ private val ALARM_RESET_HYST = 1.0             // eşiğin 1 °C altına inince 
         val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(nowMs))
         lastSampleTime = timeStr
 
-        // Simülasyon verisi beklemeden kaydedilir, gerçek veri SAVE_INTERVAL ile sınırlanır
-        if (saveToDb && (simulated || nowMs - lastSaveTime >= SAVE_INTERVAL)) {
+        // DEĞİŞTİ: simülasyon verileri veritabanına kaydedilmez, gerçek veri SAVE_INTERVAL ile kaydedilir
+        if (!simulated && nowMs - lastSaveTime >= SAVE_INTERVAL) {
             lastSaveTime = nowMs
             serviceScope.launch {
                 try {

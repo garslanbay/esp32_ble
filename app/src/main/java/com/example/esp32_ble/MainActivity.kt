@@ -1,7 +1,6 @@
 package com.example.esp32_ble
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -47,11 +46,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadFilteredData(filterPosition: Int) {
         lifecycleScope.launch(Dispatchers.IO) {
-            val sharedPrefs = getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
-
             val maxLimit = when (filterPosition) {
                 1, 2 -> 10000
-                else -> sharedPrefs.getInt("data_limit", 50)
+                else -> AppPrefs.getDataLimit(this@MainActivity)
             }
 
             val currentTime = System.currentTimeMillis()
@@ -334,8 +331,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateTableWithHistory(data: SensorData) {
         val tableLayout = findViewById<TableLayout>(R.id.historyTable) ?: return
-        val sharedPrefs = getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
-        val maxLimit = sharedPrefs.getInt("data_limit", 50)
+        val maxLimit = AppPrefs.getDataLimit(this)   // tablo limiti sabit: 50 kayıt
 
         runOnUiThread {
             val newRow = TableRow(this).apply {

@@ -16,6 +16,30 @@
         android:textSize="18sp"
         android:textStyle="bold" />
 
+    <!-- Üst buton satırı: Simülasyon ve Ayarlar sayfaları (ekranın üstünde, kolay erişim) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnSimulation"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:text="SİMÜLASYON" />
+
+        <Button
+            android:id="@+id/btnSettings"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:text="AYARLAR" />
+    </LinearLayout>
+
     <!-- Büyük Anlık Sıcaklık Göstergesi -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -147,29 +171,5 @@
         android:backgroundTint="#4CAF50"
         android:text="VERİLERİ EXCEL'E AKTAR"
         android:textColor="#FFFFFF" />
-
-    <!-- Alt buton satırı: Simülasyon ve Ayarlar sayfaları -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="5dp"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/btnSimulation"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="4dp"
-            android:layout_weight="1"
-            android:text="SİMÜLASYON" />
-
-        <Button
-            android:id="@+id/btnSettings"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:layout_weight="1"
-            android:text="AYARLAR" />
-    </LinearLayout>
 
 </LinearLayout>
